@@ -1301,7 +1301,7 @@ export function PointOfSale({
               <Button variant="subtle">Balances</Button>
             </Link>
           ) : (
-            <Link href="/dashboard/orders?view=products">
+            <Link href="/dashboard/orders">
               <Button variant="subtle">All orders</Button>
             </Link>
           )}
