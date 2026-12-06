@@ -4,7 +4,7 @@ import * as React from 'react'
 import { X, Camera } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
-import { normalizeBarcode, isValidGtin } from '@/types/barcode'
+import { isValidGtin, normalizeBarcode, notProductBarcodeMessage, readBarcode } from '@/types/barcode'
 
 /**
  * Reading a barcode with the camera.
@@ -70,16 +70,41 @@ function detectorConstructor(): BarcodeDetectorConstructor | null {
   return typeof ctor === 'function' ? ctor : null
 }
 
-export function BarcodeCameraScanner({
-  onDetect,
-  onClose,
-  title = 'Scan a barcode',
-}: {
-  /** Return true to close the scanner; false keeps it open for another read. */
+/** What the camera last made of a frame, for the line under the preview. */
+export type CameraNotice =
+  | { kind: 'read'; code: string }
+  /** Letters: a shipping label or an FNSKU, not the number on a bottle. */
+  | { kind: 'rejected'; text: string }
+
+export interface BarcodeCameraOptions {
+  /** Return false to keep reading; anything else stops the camera's reads. */
   onDetect: (code: string) => boolean | void | Promise<boolean | void>
-  onClose: () => void
-  title?: string
-}) {
+  /** Told about a code with letters in it. The camera keeps reading. */
+  onRejected?: (text: string) => void
+  /** How long the same code is ignored. */
+  repeatGuardMs?: number
+  /**
+   * When true the guard runs from the last time the code was SEEN rather than
+   * the last time it was accepted, so a bottle left sitting in frame never
+   * counts twice; it has to leave the frame for `repeatGuardMs` first. Right
+   * for counting, where every accepted read is +1.
+   */
+  holdGuard?: boolean
+}
+
+/**
+ * The camera loop, without any chrome: open the rear camera in HD, decode the
+ * middle band four times a second, and hand each new code over.
+ *
+ * Mount it to start the camera, unmount it to stop. Pair it with
+ * `CameraPreview` for the video and the guide box.
+ */
+export function useBarcodeCamera({
+  onDetect,
+  onRejected,
+  repeatGuardMs = REPEAT_GUARD_MS,
+  holdGuard = false,
+}: BarcodeCameraOptions) {
   const videoRef = React.useRef<HTMLVideoElement>(null)
   // A capability, not state — read straight from the browser rather than
   // written into React by an effect. The server snapshot is `false` so the
@@ -92,24 +117,19 @@ export function BarcodeCameraScanner({
     () => false
   )
   const [error, setError] = React.useState<string | null>(null)
-  // The last code the camera read, shown on screen and in the number field so
-  // the person holding the phone can see it worked.
-  const [lastRead, setLastRead] = React.useState<string | null>(null)
-  const [manual, setManual] = React.useState('')
-  const [manualError, setManualError] = React.useState<string | null>(null)
+  // The last thing the camera read, shown on screen so the person holding the
+  // phone can see it worked (or why it did not count).
+  const [notice, setNotice] = React.useState<CameraNotice | null>(null)
 
   const onDetectRef = React.useRef(onDetect)
+  const onRejectedRef = React.useRef(onRejected)
   React.useEffect(() => {
     onDetectRef.current = onDetect
-  }, [onDetect])
+    onRejectedRef.current = onRejected
+  }, [onDetect, onRejected])
 
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  // Read once: the loop is set up once per mount.
+  const guardRef = React.useRef({ ms: repeatGuardMs, hold: holdGuard })
 
   React.useEffect(() => {
     if (!navigator.mediaDevices?.getUserMedia) return
@@ -117,6 +137,7 @@ export function BarcodeCameraScanner({
     let stream: MediaStream | null = null
     let timer: number | null = null
     let stopped = false
+    const guard = guardRef.current
 
     const start = async () => {
       try {
@@ -180,9 +201,12 @@ export function BarcodeCameraScanner({
         // Without this, a scanner left open would add it four times a second.
         let lastCode = ''
         let lastAt = 0
+        // A slow decode must not overlap the next tick and report twice.
+        let busy = false
 
         const tick = async () => {
-          if (stopped || !videoRef.current || videoRef.current.readyState < 2) return
+          if (stopped || busy || !videoRef.current || videoRef.current.readyState < 2) return
+          busy = true
           try {
             const v = videoRef.current
             const vw = v.videoWidth
@@ -198,23 +222,41 @@ export function BarcodeCameraScanner({
               source = canvas
             }
             const found = await detector.detect(source)
-            const code = normalizeBarcode(found[0]?.rawValue)
-            if (!code) return
+            if (stopped) return
+            const reading = readBarcode(found[0]?.rawValue)
+            if (reading.kind === 'empty') return
+            // A digits-only read under 8 is a partial decode of a real code,
+            // not a code. Ignore it and wait for the whole thing.
+            if (reading.kind === 'code' && reading.code.length < 8) return
+
+            const key = reading.kind === 'code' ? reading.code : reading.text
             const at = performance.now()
-            if (code === lastCode && at - lastAt < REPEAT_GUARD_MS) return
-            lastCode = code
+            const repeat = key === lastCode && at - lastAt < guard.ms
+            if (repeat) {
+              if (guard.hold) lastAt = at
+              return
+            }
+            lastCode = key
             lastAt = at
-            setLastRead(code)
-            setManual(code)
+
+            if (reading.kind === 'not_product') {
+              setNotice({ kind: 'rejected', text: reading.text })
+              onRejectedRef.current?.(reading.text)
+              return
+            }
+
+            setNotice({ kind: 'read', code: reading.code })
             navigator.vibrate?.(40)
 
-            const keepOpen = (await onDetectRef.current(code)) === false
+            const keepOpen = (await onDetectRef.current(reading.code)) === false
             if (!keepOpen) {
               stopped = true
               return
             }
           } catch {
             // A frame that will not decode is the normal case, not an error.
+          } finally {
+            busy = false
           }
         }
 
@@ -237,15 +279,93 @@ export function BarcodeCameraScanner({
     }
   }, [])
 
+  return { videoRef, supported, error, notice }
+}
+
+/**
+ * The video and the guide box. The whole frame is shown (contain, not cover),
+ * so what is on screen is what the camera sees. The box marks the band that is
+ * read most often; it is the same 80% by 50% the decoder crops.
+ */
+export function CameraPreview({
+  videoRef,
+  notice,
+  className,
+}: {
+  videoRef: React.RefObject<HTMLVideoElement | null>
+  notice: CameraNotice | null
+  className?: string
+}) {
+  return (
+    <div className={`relative aspect-video w-full overflow-hidden bg-black ${className ?? ''}`}>
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        className="h-full w-full object-contain"
+        aria-label="Camera preview"
+      />
+      <div
+        aria-hidden
+        className={`pointer-events-none absolute left-[10%] top-[25%] h-1/2 w-4/5 border-2 ${
+          notice?.kind === 'read'
+            ? 'border-emerald-400'
+            : notice?.kind === 'rejected'
+              ? 'border-amber-400'
+              : 'border-white/80'
+        }`}
+      />
+    </div>
+  )
+}
+
+export function BarcodeCameraScanner({
+  onDetect,
+  onClose,
+  title = 'Scan a barcode',
+}: {
+  /** Return true to close the scanner; false keeps it open for another read. */
+  onDetect: (code: string) => boolean | void | Promise<boolean | void>
+  onClose: () => void
+  title?: string
+}) {
+  const [manual, setManual] = React.useState('')
+  const [manualError, setManualError] = React.useState<string | null>(null)
+
+  const onDetectRef = React.useRef(onDetect)
+  React.useEffect(() => {
+    onDetectRef.current = onDetect
+  }, [onDetect])
+
+  const { videoRef, supported, error, notice } = useBarcodeCamera({
+    onDetect: (code) => {
+      // The number field shows what the camera read, so it can be corrected.
+      setManual(code)
+      return onDetectRef.current(code)
+    },
+  })
+
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   function submitManual(e: React.FormEvent) {
     e.preventDefault()
-    const code = normalizeBarcode(manual)
-    if (!code || code.length < 8) {
+    const reading = readBarcode(manual)
+    if (reading.kind === 'not_product') {
+      setManualError(notProductBarcodeMessage(reading.text))
+      return
+    }
+    if (reading.kind === 'empty' || reading.code.length < 8) {
       setManualError('A barcode is at least 8 digits.')
       return
     }
     setManualError(null)
-    void onDetectRef.current(code)
+    void onDetectRef.current(reading.code)
   }
 
   return (
@@ -281,31 +401,18 @@ export function BarcodeCameraScanner({
           </p>
         ) : (
           <>
-            {/* The whole frame is shown (contain, not cover), so what is on
-                screen is what the camera sees. The box marks the band that is
-                read most often; it is the same 80% by 50% the decoder crops. */}
-            <div className="relative mt-4 aspect-video w-full overflow-hidden bg-black">
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                className="h-full w-full object-contain"
-                aria-label="Camera preview"
-              />
-              <div
-                aria-hidden
-                className={`pointer-events-none absolute left-[10%] top-[25%] h-1/2 w-4/5 border-2 ${
-                  lastRead ? 'border-emerald-400' : 'border-white/80'
-                }`}
-              />
-            </div>
+            <CameraPreview videoRef={videoRef} notice={notice} className="mt-4" />
             {error ? (
               <p className="mt-3 text-sm text-red-700 dark:text-red-400">{error}</p>
             ) : (
               <p className="mt-3 text-xs text-[var(--color-muted)]" aria-live="polite">
-                {lastRead ? (
+                {notice?.kind === 'rejected' ? (
+                  <span className="text-amber-800 dark:text-amber-400">
+                    {notProductBarcodeMessage(notice.text)}
+                  </span>
+                ) : notice ? (
                   <span className="text-emerald-800 dark:text-emerald-400">
-                    Read {lastRead}. Looking it up.
+                    Read {notice.code}. Looking it up.
                   </span>
                 ) : (
                   <>
@@ -336,7 +443,7 @@ export function BarcodeCameraScanner({
           </Field>
           {manual.length > 0 && normalizeBarcode(manual) && !isValidGtin(normalizeBarcode(manual)!) && (
             <p className="mt-1.5 text-xs text-[var(--color-muted)]">
-              That is not a standard check-digit match — worth a second look before saving.
+              That is not a standard check-digit match. Worth a second look before saving.
             </p>
           )}
           <Button type="submit" size="sm" className="mt-4">

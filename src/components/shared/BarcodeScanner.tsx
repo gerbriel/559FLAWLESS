@@ -2,10 +2,12 @@
 
 import * as React from 'react'
 import { ScanLine, Camera } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
   createScanDetector,
-  normalizeBarcode,
+  notProductBarcodeMessage,
+  readBarcode,
   SCAN_MAX_INTERKEY_MS,
   type ScanTiming,
 } from '@/types/barcode'
@@ -44,7 +46,22 @@ export interface BarcodeScannerOptions {
    * handler and a barcode input would both act on the same scan.
    */
   respectCaptureFields?: boolean
+  /**
+   * The scanner read something that is not a product barcode (letters: a
+   * shipping label, an Amazon FNSKU). Left out, a toast says so, because a
+   * scan that does nothing at all looks like a broken scanner.
+   */
+  onRejected?: (text: string) => void
+  /**
+   * While an exclusive listener is enabled, every other one stays quiet. The
+   * scan-to-count session sits over the Inventory page, whose own listener
+   * would otherwise also jump to the row for every bottle counted.
+   */
+  exclusive?: boolean
 }
+
+/** How many exclusive listeners are live right now. */
+let exclusiveListeners = 0
 
 /**
  * A page-level scan listener.
@@ -57,18 +74,31 @@ export function useBarcodeScanner({
   onScan,
   enabled = true,
   respectCaptureFields = true,
+  onRejected,
+  exclusive = false,
 }: BarcodeScannerOptions): void {
   const handler = React.useRef(onScan)
   React.useEffect(() => {
     handler.current = onScan
   }, [onScan])
+  const rejectHandler = React.useRef(onRejected)
+  React.useEffect(() => {
+    rejectHandler.current = onRejected
+  }, [onRejected])
 
   React.useEffect(() => {
     if (!enabled) return
 
     const detector = createScanDetector()
+    if (exclusive) exclusiveListeners += 1
 
     const onKeyDown = (event: KeyboardEvent) => {
+      // Someone else owns the scanner for now.
+      if (!exclusive && exclusiveListeners > 0) {
+        detector.reset()
+        return
+      }
+
       // A chorded key is a person reaching for a shortcut, never a scanner.
       if (event.ctrlKey || event.metaKey || event.altKey) {
         detector.reset()
@@ -89,16 +119,24 @@ export function useBarcodeScanner({
       event.preventDefault()
       event.stopPropagation()
 
-      const code = normalizeBarcode(scan.raw)
-      if (!code) return
+      const reading = readBarcode(scan.raw)
+      if (reading.kind === 'empty') return
 
       clearWedgeArtifact(target, scan.raw)
-      handler.current({ code, raw: scan.raw, timing: scan.timing, target })
+      if (reading.kind === 'not_product') {
+        if (rejectHandler.current) rejectHandler.current(reading.text)
+        else toast.message(notProductBarcodeMessage(reading.text))
+        return
+      }
+      handler.current({ code: reading.code, raw: scan.raw, timing: scan.timing, target })
     }
 
     document.addEventListener('keydown', onKeyDown, true)
-    return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [enabled, respectCaptureFields])
+    return () => {
+      if (exclusive) exclusiveListeners -= 1
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [enabled, respectCaptureFields, exclusive])
 }
 
 /**
@@ -152,7 +190,7 @@ export function BarcodeScanHint({
       <p className="min-w-0 flex-1 text-xs text-[var(--color-muted)]">
         {label}{' '}
         <span className="whitespace-nowrap">
-          Any handheld scanner works — it just types.
+          Any handheld scanner works. It just types.
         </span>
         {lastCode && (
           <span className="mt-0.5 block tabular-nums">Last scan: {lastCode}</span>

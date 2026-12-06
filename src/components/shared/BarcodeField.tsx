@@ -7,7 +7,7 @@ import { Barcode as BarcodeIcon, Camera } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
-import { normalizeBarcode, isValidGtin } from '@/types/barcode'
+import { isValidGtin, normalizeBarcode, notProductBarcodeMessage, readBarcode } from '@/types/barcode'
 import { BarcodeCameraScanner } from './BarcodeCameraScanner'
 
 /**
@@ -107,13 +107,19 @@ export function BarcodeField({
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
-    const code = normalizeBarcode(value)
-    if (!code) {
+    const reading = readBarcode(value)
+    if (reading.kind === 'not_product') {
+      // Never fall through to clearing: letters are a refusal, not an empty box.
+      setError(notProductBarcodeMessage(reading.text))
+      return
+    }
+    if (reading.kind === 'empty') {
       void write(null)
       return
     }
+    const code = reading.code
     if (code.length < 8 || code.length > 14) {
-      setError('A barcode is 8 to 14 digits — check you scanned the whole thing.')
+      setError('A barcode is 8 to 14 digits. Check you scanned the whole thing.')
       return
     }
     void write(code)
@@ -129,7 +135,7 @@ export function BarcodeField({
         <BarcodeIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
         <span className="tabular-nums">{saved ?? 'No barcode'}</span>
         <span className="sr-only">
-          — set the barcode for {productName ?? 'this product'}
+          , set the barcode for {productName ?? 'this product'}
         </span>
       </button>
     )
@@ -168,7 +174,7 @@ export function BarcodeField({
           !isValidGtin(normalizeBarcode(value)!) && (
             <p className="text-xs text-[var(--color-muted)]">
               The check digit does not match a standard UPC/EAN. That is fine for an
-              in-house label — worth a second scan if it came off a bottle.
+              in-house label. Worth a second scan if it came off a bottle.
             </p>
           )}
 

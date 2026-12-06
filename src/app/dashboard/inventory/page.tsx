@@ -26,6 +26,8 @@ import type { PillOption } from '@/components/ui/dashboard-client'
 import { ProductEditor } from '@/components/shared/ProductEditor'
 import { BarcodeField } from '@/components/shared/BarcodeField'
 import { BarcodeInventoryScan } from '@/components/shared/BarcodeInventoryScan'
+import { ScanCountSession } from '@/components/shared/ScanCountSession'
+import { studioTimeZone } from '@/lib/csv/export'
 import { InventoryFilterPills, InventoryScope, StockStepper } from '@/components/shared/InventoryControls'
 import {
   inventoryHref,
@@ -194,12 +196,16 @@ export default async function InventoryPage({ searchParams }: Props) {
     query,
     supabase
       .from('products')
+      // Also the catalogue a scan-to-count session matches barcodes against
+      // and searches by name, hence the name, SKU, barcode and unit.
       .select(
-        'id, is_retail, is_professional, stock_qty, low_stock_threshold, external_url, category_id, brand_id'
+        'id, name, sku, barcode, unit, is_retail, is_professional, stock_qty, low_stock_threshold, external_url, category_id, brand_id'
       )
       .eq('is_active', true)
-      .is('archived_at', null),
+      .is('archived_at', null)
+      .order('name'),
   ])
+  const timeZone = canCount ? await studioTimeZone(supabase) : 'America/Los_Angeles'
 
   type ProductRow = NonNullable<typeof products>[number]
 
@@ -295,6 +301,19 @@ export default async function InventoryPage({ searchParams }: Props) {
     name: b.name,
     count: everything.filter((p) => p.brand_id === b.id && inPill(p) && inCategory(p)).length,
   }))
+  // What "set the products I did not scan to 0" may touch: exactly the rows
+  // this filter shows, so a shelf can be counted one category at a time.
+  const scopeParts = [
+    view.filter !== 'all' ? FILTERS.find((f) => f.key === view.filter)?.label : null,
+    categoryId !== null ? (productCategories ?? []).find((c) => c.id === categoryId)?.name : null,
+    brandId !== null ? (brands ?? []).find((b) => b.id === brandId)?.name : null,
+    view.q ? `matching “${view.q}”` : null,
+  ].filter(Boolean)
+  const countScope = {
+    label: scopeParts.length > 0 ? `this view (${scopeParts.join(', ')})` : 'all products',
+    ids: rows.map((p) => p.id),
+  }
+
   /** Is anything hiding rows? The sort is not — it only reorders them. */
   const narrowed = !!view.q || !!view.category || !!view.brand || view.filter !== 'all'
 
@@ -394,6 +413,24 @@ export default async function InventoryPage({ searchParams }: Props) {
                 defaultValue={view.q}
               />
             </form>
+            {canCount && (
+              <ScanCountSession
+                userId={user.id}
+                timeZone={timeZone}
+                scope={countScope}
+                products={(tally ?? []).map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  sku: p.sku,
+                  barcode: p.barcode,
+                  stock_qty: Number(p.stock_qty),
+                  unit: p.unit,
+                  external: p.external_url !== null,
+                  is_retail: p.is_retail,
+                  is_professional: p.is_professional,
+                }))}
+              />
+            )}
             {canCreate && (
               // ProductEditor owns its own trigger; without a product it is the
               // "New product" button. Restyling it from here to read as the

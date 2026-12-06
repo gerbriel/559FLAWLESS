@@ -11,7 +11,7 @@ import { Field, Input, Select, Textarea } from '@/components/ui/field'
 import { ImageField, ImageGalleryField } from '@/components/shared/ImageField'
 import { describe, productBlockers, productSaleCount } from '@/lib/catalog-delete'
 import { BarcodeField } from './BarcodeField'
-import { normalizeBarcode, isValidGtin } from '@/types/barcode'
+import { normalizeBarcode, isValidGtin, notProductBarcodeMessage, readBarcode } from '@/types/barcode'
 import { slugify } from '@/lib/utils'
 import type { StockReason } from '@/types/database'
 
@@ -223,8 +223,13 @@ function NewProduct({
     // Mirrors the products_barcode_format CHECK added in 040: digits only,
     // 8 to 14 of them. Caught here so a mistyped code is a sentence rather
     // than a 23514.
+    const reading = readBarcode(barcode)
+    if (reading.kind === 'not_product') {
+      toast.error(notProductBarcodeMessage(reading.text))
+      return
+    }
     if (barcode.trim() !== '' && (code === null || !/^[0-9]{8,14}$/.test(code))) {
-      toast.error('A barcode is 8 to 14 digits — check you scanned the whole thing.')
+      toast.error('A barcode is 8 to 14 digits. Check you scanned the whole thing.')
       return
     }
 

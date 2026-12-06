@@ -2411,6 +2411,25 @@ export type Database = {
         Returns: number
       }
       /**
+       * A whole scanned count or delivery in one call (095). Each line is
+       * written as adjust_stock writes it; managers get ONE summary
+       * notification. Bad lines come back in `failed`, the rest still land.
+       */
+      apply_stock_count: {
+        Args: {
+          p_lines: { product_id: number; change: number }[]
+          p_reason: StockReason
+          p_note?: string | null
+        }
+        Returns: {
+          products: number
+          changed: number
+          units: number
+          applied: { product_id: number; change: number; balance_after: number }[]
+          failed: { product_id: number | string | null; error: string }[]
+        }
+      }
+      /**
        * Record money taken outside Stripe — cash, the studio's own card
        * terminal, a gift card. Writes the same `payments` row the webhook
        * does, so a balance is the arithmetic across both. Added in 025.

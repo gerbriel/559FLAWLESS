@@ -164,10 +164,44 @@ export function createScanDetector(options: ScanDetectorOptions = {}): ScanDetec
 
 // ── GTIN arithmetic ──────────────────────────────────────────
 
-/** Digits only, empty string collapsed to null. Mirrors the DB's trigger. */
+/**
+ * The digits of a product barcode, or null when there are none to have.
+ *
+ * Only the separators people and printers add are taken out: spaces (and the
+ * tab or carriage return a scanner may bracket a code with) and hyphens. Any
+ * other character means this is not a product barcode at all, and the answer
+ * is null rather than whatever digits happen to be left. A Code 128 label like
+ * Amazon's "X004NUSCIL" used to become "004" here and fill the field with a
+ * number that was never on any bottle. `products.barcode` is `^[0-9]{8,14}$`
+ * (040), so letters can never be one.
+ *
+ * Callers that need to tell "nothing typed" from "not a product barcode" use
+ * `readBarcode` below.
+ */
 export function normalizeBarcode(raw: string | null | undefined): string | null {
-  const digits = (raw ?? '').replace(/[^0-9]/g, '')
-  return digits.length > 0 ? digits : null
+  const stripped = (raw ?? '').replace(/[\s-]/g, '')
+  if (stripped.length === 0) return null
+  return /^[0-9]+$/.test(stripped) ? stripped : null
+}
+
+export type BarcodeReading =
+  /** Nothing but separators, or nothing at all. */
+  | { kind: 'empty' }
+  /** Something other than digits: a shipping label, a QR, a typo. */
+  | { kind: 'not_product'; text: string }
+  | { kind: 'code'; code: string }
+
+/** `normalizeBarcode`, keeping the reason when the answer is no. */
+export function readBarcode(raw: string | null | undefined): BarcodeReading {
+  const text = (raw ?? '').trim()
+  if (text.replace(/[\s-]/g, '').length === 0) return { kind: 'empty' }
+  const code = normalizeBarcode(text)
+  return code ? { kind: 'code', code } : { kind: 'not_product', text }
+}
+
+/** The one sentence every scan surface shows for a code with letters in it. */
+export function notProductBarcodeMessage(text: string): string {
+  return `Read ${text}. That is not a product barcode (product barcodes are the 8 to 14 digit number on the bottle).`
 }
 
 /**
