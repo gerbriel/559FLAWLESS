@@ -73,7 +73,7 @@ export default async function WaitlistSettingsPage() {
       <div className="flex flex-wrap items-baseline justify-between gap-4">
         <h1 className="display text-3xl">Waitlist rules</h1>
         <Link
-          href="/dashboard/waitlist"
+          href="/dashboard/calendar/waitlist"
           className="label-caps text-[var(--color-muted)] hover:text-[var(--color-accent)]"
         >
           The waitlist

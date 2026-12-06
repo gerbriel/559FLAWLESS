@@ -11,7 +11,6 @@ import {
   CalendarDays,
   ChevronDown,
   Circle,
-  ClipboardList,
   FileBarChart,
   FileSignature,
   LayoutDashboard,
@@ -137,6 +136,7 @@ const TREE: NavEntry[] = [
     children: [
       { href: '/dashboard/calendar/hours', label: 'My hours', visible: () => true },
       { href: '/dashboard/calendar/timesheets', label: 'Timesheets', visible: () => true },
+      { href: '/dashboard/calendar/waitlist', label: 'Waitlist', visible: (r) => isFrontDesk(r) },
     ],
   },
   // "Waiting on you" is no longer a row: the approval queue sits at the top of
@@ -158,37 +158,17 @@ const TREE: NavEntry[] = [
         label: 'Members',
         visible: (r) => isFrontDesk(r),
       },
-      {
-        href: '/dashboard/clients/newsletter',
-        label: 'Newsletter',
-        visible: (r) => isFrontDesk(r),
-      },
     ],
   },
-  // Messages and Waitlist stay rows of their own rather than joining Clients.
-  //
-  // Messages is the one item carrying a number, and a number inside a closed
-  // group is a number nobody sees — the entire job of that badge is to be
-  // visible from wherever you are standing.
-  //
-  // Waitlist is a route beside Clients, not inside it: /dashboard/waitlist has
-  // its own layout and no section chrome, so filing it under Clients would put
-  // a fourth thing in a section whose own tab bar shows two, and land you on a
-  // page with nothing on it agreeing that you are in Clients. Sales and Catalog
-  // can collect siblings like that because they are categories with no page of
-  // their own; Clients has one, and it has tabs.
+  // Messages stays a row of its own rather than joining Clients: it is the one
+  // item carrying a number, and a number inside a closed group is a number
+  // nobody sees. The waitlist is a Calendar tab now, beside the diary it fills.
   {
     href: '/dashboard/messages',
     label: 'Messages',
     icon: MessageSquare,
     visible: (r) => isFrontDesk(r),
     badge: 'threads',
-  },
-  {
-    href: '/dashboard/waitlist',
-    label: 'Waitlist',
-    icon: ClipboardList,
-    visible: (r) => isFrontDesk(r),
   },
   {
     id: 'forms',
@@ -270,7 +250,6 @@ const TREE: NavEntry[] = [
           // matches.
           visible: (r) => isManager(r),
         },
-        { href: '/dashboard/inventory', label: 'Inventory', icon: Package, visible: () => true },
         {
           href: '/dashboard/categories',
           label: 'Categories',
@@ -282,6 +261,9 @@ const TREE: NavEntry[] = [
         },
     ],
   },
+  // Inventory stands on its own: counting the shelf and the back bar is a daily
+  // job of its own, not a corner of editing what the studio sells.
+  { href: '/dashboard/inventory', label: 'Inventory', icon: Package, visible: () => true },
   {
     id: 'insights',
     label: 'Insights',
@@ -324,8 +306,8 @@ const TREE: NavEntry[] = [
         visible: (r) => isManager(r),
       },
       {
-        href: '/dashboard/marketing/broadcast',
-        label: 'Send newsletter',
+        href: '/dashboard/marketing/newsletter',
+        label: 'Newsletter',
         visible: (r) => isManager(r),
       },
       {

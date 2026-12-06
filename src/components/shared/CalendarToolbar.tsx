@@ -513,7 +513,7 @@ export function CalendarToolbar({
           {canBookForClients && (
             <>
               <ButtonLink
-                href="/dashboard/waitlist"
+                href="/dashboard/calendar/waitlist"
                 variant="outline"
                 size="sm"
                 className="hidden h-9 sm:inline-flex"

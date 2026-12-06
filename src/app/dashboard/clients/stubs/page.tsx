@@ -180,7 +180,6 @@ export default async function ClientStubsPage({ searchParams }: Props) {
           { href: '/dashboard/clients', label: 'Clients' },
           { href: '/dashboard/clients/members', label: 'Members' },
           { href: '/dashboard/clients/stubs', label: 'Not signed up' },
-          { href: '/dashboard/clients/newsletter', label: 'Newsletter' },
         ]}
       />
 

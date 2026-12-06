@@ -352,11 +352,6 @@ export default async function ClientsPage({ searchParams }: Props) {
             label: 'Not signed up',
             visible: booksForOthers,
           },
-          {
-            href: '/dashboard/clients/newsletter',
-            label: 'Newsletter',
-            visible: booksForOthers,
-          },
         ]}
       />
 

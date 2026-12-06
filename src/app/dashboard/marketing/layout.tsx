@@ -59,14 +59,11 @@ export default async function MarketingLayout({
         label="Marketing"
         root="/dashboard/marketing"
         // Each label names what its page does, and matches that page's own <h1>.
-        // There is no Subscribers tab: /dashboard/marketing/newsletter read a
-        // table migration 022 superseded and now forwards to the maintained
-        // list at /dashboard/clients/newsletter, which lives under Clients
-        // because someone can subscribe long before they ever book.
+        // Newsletter is one tab: the composer, what went out, and the list.
         tabs={[
           { href: '/dashboard/marketing', label: 'Overview' },
           { href: '/dashboard/marketing/analytics', label: 'Analytics' },
-          { href: '/dashboard/marketing/broadcast', label: 'Send newsletter' },
+          { href: '/dashboard/marketing/newsletter', label: 'Newsletter' },
           // Admin like Tracking: a promotion is a pricing decision, and
           // `promotions` (068) only has an admin write policy behind it.
           {

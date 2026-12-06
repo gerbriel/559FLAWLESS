@@ -162,7 +162,7 @@ export default async function MarketingPage({ searchParams }: Props) {
           icon={Mail}
           title="Write a newsletter"
           subtitle={`Free to send · ${subscribers ?? 0} on the list`}
-          href="/dashboard/marketing/broadcast"
+          href="/dashboard/marketing/newsletter"
         />
         <ActionTile
           icon={Megaphone}
@@ -187,7 +187,7 @@ export default async function MarketingPage({ searchParams }: Props) {
             and that list read `newsletter_subscribers`, so the number a manager
             clicks is the number they land on. */}
         <Link
-          href="/dashboard/clients/newsletter"
+          href="/dashboard/marketing/newsletter#subscribers"
           className="block transition-opacity hover:opacity-80"
         >
           <StatTile
@@ -250,7 +250,7 @@ export default async function MarketingPage({ searchParams }: Props) {
               title="No newsletters sent yet"
               description="Writing one delivers it to everyone on the list who has an account here, straight into their messages, and their replies come back as an ordinary conversation. Anyone without an account is listed at the end so you can email them by hand. The composer tells you how many that is and asks you to confirm before anything goes."
               action={
-                <ButtonLink href="/dashboard/marketing/broadcast">Write a newsletter</ButtonLink>
+                <ButtonLink href="/dashboard/marketing/newsletter">Write a newsletter</ButtonLink>
               }
             />
           ) : (
@@ -284,7 +284,7 @@ export default async function MarketingPage({ searchParams }: Props) {
               </Panel>
 
               <div className="mt-5">
-                <ButtonLink href="/dashboard/marketing/broadcast" variant="subtle" size="sm">
+                <ButtonLink href="/dashboard/marketing/newsletter" variant="subtle" size="sm">
                   Write another
                 </ButtonLink>
               </div>
