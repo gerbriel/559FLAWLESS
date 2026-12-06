@@ -21,6 +21,7 @@ import {
   SelectRow,
   SelectionProvider,
 } from '@/components/shared/ClientSelection'
+import { StripeImportButton } from '@/components/shared/StripeImportButton'
 
 export const dynamic = 'force-dynamic'
 
@@ -37,6 +38,7 @@ const SOURCE_LABEL: Record<string, string> = {
   import: 'Imported',
   manual: 'Added by hand',
   walk_in: 'Walk-in',
+  stripe: 'From Stripe',
 }
 
 interface Props {
@@ -197,16 +199,19 @@ export default async function ClientStubsPage({ searchParams }: Props) {
           <SearchField name="q" defaultValue={q ?? ''} label="Search by name, email, or phone" />
         </form>
 
-        <Link
-          href={
-            showClaimed
-              ? `/dashboard/clients/stubs${term ? `?q=${encodeURIComponent(term)}` : ''}`
-              : `/dashboard/clients/stubs?show=claimed${term ? `&q=${encodeURIComponent(term)}` : ''}`
-          }
-          className="text-sm text-[var(--color-muted)] underline underline-offset-4 hover:text-[var(--color-foreground)]"
-        >
-          {showClaimed ? 'Only those still waiting' : 'Include the ones who signed up'}
-        </Link>
+        <div className="flex flex-wrap items-center gap-4">
+          {isManager(role) && <StripeImportButton />}
+          <Link
+            href={
+              showClaimed
+                ? `/dashboard/clients/stubs${term ? `?q=${encodeURIComponent(term)}` : ''}`
+                : `/dashboard/clients/stubs?show=claimed${term ? `&q=${encodeURIComponent(term)}` : ''}`
+            }
+            className="text-sm text-[var(--color-muted)] underline underline-offset-4 hover:text-[var(--color-foreground)]"
+          >
+            {showClaimed ? 'Only those still waiting' : 'Include the ones who signed up'}
+          </Link>
+        </div>
       </div>
 
       {total === 0 ? (

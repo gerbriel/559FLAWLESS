@@ -6,6 +6,7 @@ import { getStripe, stripeConfigured } from '@/lib/stripe'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { queueNotificationEmails } from '@/lib/notification-email'
 import { OUR_METADATA_KINDS, matchOrParkCardPayment, parkCardPayment, reasonFor } from '@/lib/till-ticket'
+import { importStripeCustomer } from '@/lib/stripe-client-import'
 
 export const dynamic = 'force-dynamic'
 
@@ -829,6 +830,26 @@ export async function POST(request: NextRequest) {
             // 23505: a concurrent delivery wrote this refund a moment ago.
             if (res.error && res.error.code !== '23505') must(res, `record refund for ${charge.id}`)
           }
+        }
+        break
+      }
+
+      // ── A customer added in the Stripe dashboard or app (094) ──
+      // Becomes a client: linked to the account with the same email, or a
+      // Not signed up contact. Ours (metadata.client_id) are skipped inside.
+      // Never 500s: a failure here is about the client list, not money, and
+      // a retry loop over bad data helps nobody. "Import from Stripe" on the
+      // Not signed up page picks up anything that was missed.
+      case 'customer.created':
+      case 'customer.updated': {
+        const customer = event.data.object
+        try {
+          const result = await importStripeCustomer(admin, customer)
+          if (result.action === 'skipped' && result.reason !== 'ours') {
+            console.info('stripe customer not imported', customer.id, result.reason)
+          }
+        } catch (err) {
+          void logError('stripe/customer-import', err, { event_type: event.type, customer: customer.id })
         }
         break
       }

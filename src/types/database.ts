@@ -172,6 +172,10 @@ export type Profile = {
    */
   stripe_customer_id: string | null
 
+  // ── Added in 074 ────────────────────────────────────────────
+  /** Set when this account was folded into another (merge_client_accounts). */
+  merged_into: string | null
+
   created_at: string
   updated_at: string
 }
@@ -1478,9 +1482,14 @@ export type ClientStub = {
   phone: string | null
   /** Free text the studio pasted in. Not clinical, and never shown publicly. */
   note: string | null
-  source: 'manual' | 'import' | 'walk_in'
+  source: 'manual' | 'import' | 'walk_in' | 'stripe'
   /** The import run that created the row; null for anything typed by hand. */
   import_batch: string | null
+  /**
+   * Added in 094: the Stripe customer this contact was added from. Only the
+   * service role may set or change it; carried onto the profile on claim.
+   */
+  stripe_customer_id: string | null
   claimed_by: string | null
   claimed_at: string | null
   created_by: string | null

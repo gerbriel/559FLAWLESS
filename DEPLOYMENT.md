@@ -50,7 +50,10 @@ it deploys straight from the GitHub repo you already have.
 
 **Stripe webhook.** In the Stripe dashboard → Developers → Webhooks, add an
 endpoint at `https://<your-domain>/api/stripe/webhook` listening for
-`checkout.session.completed`, `checkout.session.expired`, and `charge.refunded`.
+`checkout.session.completed`, `checkout.session.expired`, `charge.refunded`,
+`invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`,
+`customer.subscription.updated`, `customer.subscription.deleted`,
+`payment_intent.succeeded`, `customer.created`, and `customer.updated`.
 Copy the signing secret into `STRIPE_WEBHOOK_SECRET` and redeploy. Until this is
 done, deposits and product orders will be taken by Stripe but never marked paid
 in the database.

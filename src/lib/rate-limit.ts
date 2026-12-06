@@ -44,6 +44,9 @@ export const RATE_BUDGETS = {
   // Check Stripe on the Sales page (094): staff, keyed on the person, not the
   // address. It lists up to 500 payments from Stripe; once a minute is plenty.
   stripeSync: { limit: 1, windowSeconds: 60 },
+  // Import from Stripe on the Not signed up list: managers, keyed on the
+  // person. It lists up to 2000 customers; once a minute is plenty.
+  stripeImport: { limit: 1, windowSeconds: 60 },
 } as const
 
 /**

@@ -11,7 +11,7 @@ import {
 } from '@/components/shared/StubInviteManager'
 import { StubEditor } from '@/components/shared/StubEditor'
 import { formatDateInTimeZone, requestNow } from '@/lib/time'
-import { isFrontDesk, isStaff, type UserRole } from '@/types/database'
+import { isFrontDesk, isManager, isStaff, type UserRole } from '@/types/database'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,6 +19,7 @@ const SOURCE_LABEL: Record<string, string> = {
   import: 'Imported from a spreadsheet',
   manual: 'Added by hand',
   walk_in: 'Walk-in',
+  stripe: 'Added in Stripe',
 }
 
 interface Props {
@@ -56,7 +57,7 @@ export default async function ClientStubPage({ params }: Props) {
     supabase
       .from('client_stubs')
       .select(
-        'id, first_name, last_name, email, phone, note, source, import_batch, claimed_by, claimed_at, created_at, claimant:profiles!client_stubs_claimed_by_fkey(id, first_name, last_name, email), author:profiles!client_stubs_created_by_fkey(first_name, last_name, display_name)'
+        'id, first_name, last_name, email, phone, note, source, import_batch, stripe_customer_id, claimed_by, claimed_at, created_at, claimant:profiles!client_stubs_claimed_by_fkey(id, first_name, last_name, email), author:profiles!client_stubs_created_by_fkey(first_name, last_name, display_name)'
       )
       .eq('id', stubId)
       .maybeSingle(),
@@ -128,6 +129,20 @@ export default async function ClientStubPage({ params }: Props) {
             {stub.email ?? 'No email address'}
             {stub.phone && ` · ${stub.phone}`}
           </p>
+
+          {isManager(role) && stub.stripe_customer_id && (
+            <p className="mt-2 text-sm text-[var(--color-muted)]">
+              Stripe customer{' '}
+              <a
+                href={`https://dashboard.stripe.com/customers/${encodeURIComponent(stub.stripe_customer_id)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-2"
+              >
+                {stub.stripe_customer_id}
+              </a>
+            </p>
+          )}
         </div>
 
         {claimant && (

@@ -137,8 +137,21 @@ export async function GET() {
     webhook: {
       // Registered by hand in the Stripe dashboard; nothing here can do it.
       url: siteOk ? `${site}/api/stripe/webhook` : '(set NEXT_PUBLIC_SITE_URL first)',
-      events: ['checkout.session.completed', 'checkout.session.expired', 'charge.refunded'],
-      note: 'Add exactly these three in Stripe → Developers → Webhooks, then copy that endpoint’s signing secret into STRIPE_WEBHOOK_SECRET. Stripe cannot tell this route which endpoints exist, so send a test event to confirm.',
+      // Every event the webhook handles (src/app/api/stripe/webhook/route.ts).
+      events: [
+        'checkout.session.completed',
+        'checkout.session.expired',
+        'charge.refunded',
+        'invoice.paid',
+        'invoice.payment_succeeded',
+        'invoice.payment_failed',
+        'customer.subscription.updated',
+        'customer.subscription.deleted',
+        'payment_intent.succeeded',
+        'customer.created',
+        'customer.updated',
+      ],
+      note: 'Add these events in Stripe → Developers → Webhooks, then copy that endpoint’s signing secret into STRIPE_WEBHOOK_SECRET. Stripe cannot tell this route which endpoints exist, so send a test event to confirm.',
     },
     account: {
       business: account.business ?? null,
