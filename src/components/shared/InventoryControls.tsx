@@ -55,7 +55,12 @@ export function InventoryFilterPills({
       onChange={(next) => router.push(inventoryHref(view, { filter: next }))}
       // The kit sizes its pills for a mouse. On a phone they get the same 44px
       // the shared Button gives itself.
-      className={cn('[&>button]:min-h-11 sm:[&>button]:min-h-9', className)}
+      // On a phone they sit in the slim pinned row under the section bar, so
+      // they are sized to its label: small text, 36px tall, no wrapping.
+      className={cn(
+        'lg:[&>button]:min-h-9 max-lg:[&>button]:min-h-9 max-lg:[&>button]:shrink-0 max-lg:[&>button]:whitespace-nowrap max-lg:[&>button]:px-3 max-lg:[&>button]:text-sm',
+        className
+      )}
     />
   )
 }
@@ -94,7 +99,7 @@ export function InventoryScope({
       <label className="min-w-0">
         <span className="sr-only">Filter by category</span>
         <Select
-          className="w-auto min-w-44"
+          className="w-auto min-w-44 max-lg:min-h-9 max-lg:min-w-0 max-lg:py-1 max-lg:pl-3"
           value={view.category}
           onChange={(e) => router.push(inventoryHref(view, { category: e.target.value }))}
         >
@@ -110,7 +115,7 @@ export function InventoryScope({
       <label className="min-w-0">
         <span className="sr-only">Filter by brand</span>
         <Select
-          className="w-auto min-w-40"
+          className="w-auto min-w-40 max-lg:min-h-9 max-lg:min-w-0 max-lg:py-1 max-lg:pl-3"
           value={view.brand}
           onChange={(e) => router.push(inventoryHref(view, { brand: e.target.value }))}
         >
@@ -126,7 +131,7 @@ export function InventoryScope({
       <label className="min-w-0 xl:hidden">
         <span className="sr-only">Sort by</span>
         <Select
-          className="w-auto min-w-36"
+          className="w-auto min-w-36 max-lg:min-h-9 max-lg:min-w-0 max-lg:py-1 max-lg:pl-3"
           value={view.sort}
           onChange={(e) => {
             const sort = e.target.value as SortKey

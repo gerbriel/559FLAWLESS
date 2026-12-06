@@ -453,9 +453,18 @@ export default async function InventoryPage({ searchParams }: Props) {
         ))}
       </div>
 
-      <div className="mt-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
-        <InventoryFilterPills options={filterOptions} view={view} />
+      {/* On a phone the filters are one slim row that pins under the section
+          bar (the sticky header is 64px and the section bar 61px, so 125px)
+          and scrolls sideways rather than stacking four rows deep. From lg up,
+          where that bar does not exist, it is the ordinary wrapping row. */}
+      <div className="sticky top-[125px] z-10 -mx-6 mt-6 flex items-center gap-2 overflow-x-auto border-b border-[var(--color-border)] bg-[var(--color-background)] px-6 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:static lg:mx-0 lg:mt-8 lg:flex-wrap lg:justify-between lg:gap-x-6 lg:gap-y-4 lg:overflow-visible lg:border-0 lg:bg-transparent lg:px-0 lg:py-0">
+        <InventoryFilterPills
+          options={filterOptions}
+          view={view}
+          className="max-lg:shrink-0 max-lg:flex-nowrap max-lg:gap-1.5"
+        />
         <InventoryScope
+          className="max-lg:shrink-0 max-lg:flex-nowrap max-lg:gap-1.5"
           view={view}
           categories={categoryOptions}
           brands={brandOptions}
