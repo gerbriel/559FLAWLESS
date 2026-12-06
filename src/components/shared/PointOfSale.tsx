@@ -1464,8 +1464,22 @@ export function PointOfSale({
             Nothing matches &ldquo;{search}&rdquo;.
           </p>
         ) : (
-          <ul className="mt-5 grid grid-cols-2 gap-px border border-[var(--color-border)] bg-[var(--color-border)] sm:grid-cols-3 xl:grid-cols-4">
-            {filtered.map((p) => {
+          <div className="mt-5 space-y-8">
+            {/* On the shelf first, then what ships from the Rhonda Allison
+                store. Stock is what decides it, the same rule the shop uses. */}
+            {[
+              { key: 'shelf', label: 'On the shelf', items: filtered.filter((p) => p.stock_qty > 0) },
+              { key: 'ships', label: 'Ships from the store', items: filtered.filter((p) => p.stock_qty <= 0) },
+            ]
+              .filter((g) => g.items.length > 0)
+              .map((g) => (
+                <section key={g.key}>
+                  <p className="label-caps mb-3 flex items-baseline gap-2 text-[var(--color-muted)]">
+                    {g.label}
+                    <span className="tabular-nums">{g.items.length}</span>
+                  </p>
+                  <ul className="grid grid-cols-2 gap-px border border-[var(--color-border)] bg-[var(--color-border)] sm:grid-cols-3 xl:grid-cols-4">
+            {g.items.map((p) => {
               const inCart = lines.find((l) => l.product.id === p.id)?.qty ?? 0
               const remaining = p.stock_qty - inCart
               const soldOut = p.stock_qty <= 0
@@ -1613,7 +1627,10 @@ export function PointOfSale({
                 </li>
               )
             })}
-          </ul>
+                  </ul>
+                </section>
+              ))}
+          </div>
         )}
 
         {/* The same answer the tile gives, for anyone not watching it. */}
