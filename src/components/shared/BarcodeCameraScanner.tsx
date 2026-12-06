@@ -92,6 +92,9 @@ export function BarcodeCameraScanner({
     () => false
   )
   const [error, setError] = React.useState<string | null>(null)
+  // The last code the camera read, shown on screen and in the number field so
+  // the person holding the phone can see it worked.
+  const [lastRead, setLastRead] = React.useState<string | null>(null)
   const [manual, setManual] = React.useState('')
   const [manualError, setManualError] = React.useState<string | null>(null)
 
@@ -117,8 +120,16 @@ export function BarcodeCameraScanner({
 
     const start = async () => {
       try {
+        // Ask for HD. Left to its default an iPhone opens the camera at
+        // 640x480, where a barcode at a comfortable distance is too few pixels
+        // to read, and moving closer to make it bigger passes the lens's
+        // closest focus. At 1080p the bars read from 15 to 20 cm, in focus.
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment' },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
           audio: false,
         })
         if (stopped) {
@@ -129,6 +140,29 @@ export function BarcodeCameraScanner({
         if (!video) return
         video.srcObject = stream
         await video.play()
+
+        // Where the browser allows it (Chrome on Android, newer Safari), zoom
+        // in a little so the phone can be held back at a distance it focuses
+        // at. Feature-detected; a browser without it simply skips this.
+        try {
+          const track = stream.getVideoTracks()[0]
+          const caps = (track.getCapabilities?.() ?? {}) as { zoom?: { min: number; max: number } }
+          if (caps.zoom && caps.zoom.max >= 1.5) {
+            await track.applyConstraints({
+              advanced: [{ zoom: Math.min(2, caps.zoom.max) } as MediaTrackConstraintSet],
+            })
+          }
+        } catch {
+          // Zoom is a nicety; the scanner works without it.
+        }
+
+        // Each tick decodes the middle band of the frame, where the guide box
+        // is drawn, at full resolution. A smaller picture decodes faster and
+        // the person aims at the box anyway. Every third tick looks at the
+        // whole frame in case the bottle sits off centre.
+        const canvas = document.createElement('canvas')
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        let tickCount = 0
 
         let Ctor = detectorConstructor()
         if (!Ctor) {
@@ -150,13 +184,29 @@ export function BarcodeCameraScanner({
         const tick = async () => {
           if (stopped || !videoRef.current || videoRef.current.readyState < 2) return
           try {
-            const found = await detector.detect(videoRef.current)
+            const v = videoRef.current
+            const vw = v.videoWidth
+            const vh = v.videoHeight
+            let source: CanvasImageSource = v
+            tickCount += 1
+            if (ctx && vw > 0 && vh > 0 && tickCount % 3 !== 0) {
+              const sw = Math.round(vw * 0.8)
+              const sh = Math.round(vh * 0.5)
+              canvas.width = sw
+              canvas.height = sh
+              ctx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, sw, sh)
+              source = canvas
+            }
+            const found = await detector.detect(source)
             const code = normalizeBarcode(found[0]?.rawValue)
             if (!code) return
             const at = performance.now()
             if (code === lastCode && at - lastAt < REPEAT_GUARD_MS) return
             lastCode = code
             lastAt = at
+            setLastRead(code)
+            setManual(code)
+            navigator.vibrate?.(40)
 
             const keepOpen = (await onDetectRef.current(code)) === false
             if (!keepOpen) {
@@ -231,20 +281,38 @@ export function BarcodeCameraScanner({
           </p>
         ) : (
           <>
-            <div className="mt-4 aspect-video w-full overflow-hidden bg-black">
+            {/* The whole frame is shown (contain, not cover), so what is on
+                screen is what the camera sees. The box marks the band that is
+                read most often; it is the same 80% by 50% the decoder crops. */}
+            <div className="relative mt-4 aspect-video w-full overflow-hidden bg-black">
               <video
                 ref={videoRef}
                 playsInline
                 muted
-                className="h-full w-full object-cover"
+                className="h-full w-full object-contain"
                 aria-label="Camera preview"
+              />
+              <div
+                aria-hidden
+                className={`pointer-events-none absolute left-[10%] top-[25%] h-1/2 w-4/5 border-2 ${
+                  lastRead ? 'border-emerald-400' : 'border-white/80'
+                }`}
               />
             </div>
             {error ? (
               <p className="mt-3 text-sm text-red-700 dark:text-red-400">{error}</p>
             ) : (
-              <p className="mt-3 text-xs text-[var(--color-muted)]">
-                Hold the barcode steady, filling about a third of the frame.
+              <p className="mt-3 text-xs text-[var(--color-muted)]" aria-live="polite">
+                {lastRead ? (
+                  <span className="text-emerald-800 dark:text-emerald-400">
+                    Read {lastRead}. Looking it up.
+                  </span>
+                ) : (
+                  <>
+                    Hold the barcode inside the box, about 15 to 20 cm (6 to 8 inches) away.
+                    It reads on its own, no button needed. If it blurs, move back a little.
+                  </>
+                )}
               </p>
             )}
           </>
