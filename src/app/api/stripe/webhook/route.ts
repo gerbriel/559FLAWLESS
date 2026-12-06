@@ -5,9 +5,7 @@ import type Stripe from 'stripe'
 import { getStripe, stripeConfigured } from '@/lib/stripe'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { queueNotificationEmails } from '@/lib/notification-email'
-import { addMinutes } from '@/lib/time'
-import { CARD_MATCH_WINDOW_MINUTES, STRIPE_APP_GRACE_MINUTES } from '@/lib/till-ticket'
-import type { UnmatchedReason } from '@/types/database'
+import { OUR_METADATA_KINDS, matchOrParkCardPayment, parkCardPayment, reasonFor } from '@/lib/till-ticket'
 
 export const dynamic = 'force-dynamic'
 
@@ -195,10 +193,13 @@ export async function POST(request: NextRequest) {
             payment_intent: intent,
             amount_cents: session.amount_total,
           })
-          await parkCardPayment(admin, must, {
+          // Parked for what is still held after any refund; nothing if none.
+          const heldCents = pi.amount_received - (charge?.amount_refunded ?? 0)
+          if (heldCents <= 0) break
+          await parkCardPayment(admin, {
             intent,
             charge: charge?.id ?? null,
-            amountCents: pi.amount_received,
+            amountCents: heldCents,
             description: `Paid by phone for sale #${ticketId} after it was ${current?.status ?? 'removed'}`,
             paidAt,
             reason: reasonFor(current?.status ?? null),
@@ -631,8 +632,9 @@ export async function POST(request: NextRequest) {
       // ── Tap to Pay in the Stripe app (090) ──────────────────
       // The Stripe Dashboard app makes its own PaymentIntent from a typed
       // amount and carries none of our ids. A card-present payment that is
-      // not one of ours is matched by amount to the one stripe_app till
-      // ticket awaiting it, or parked for a person to match. Everything we
+      // not one of ours is matched by amount to the oldest stripe_app till
+      // ticket awaiting it, or parked for a person to record or match (and
+      // front desk is told once). Everything we
       // create ourselves is ignored here: those settle on the session events.
       // Safe to retry: a settled intent is found on its ticket, a parked one
       // is upserted on its intent id, and settle_till_ticket is idempotent.
@@ -668,70 +670,21 @@ export async function POST(request: NextRequest) {
         const sessions = await stripe.checkout.sessions.list({ payment_intent: pi.id, limit: 1 })
         if (sessions.data.length > 0) break
 
-        // Abandoned Stripe app sales go first, so they cannot take this.
-        must(await admin.rpc('expire_overdue_till_tickets'), 'sweep overdue till tickets')
+        // What is still in the studio's hands: a refund made before this
+        // event arrived (a retry, or a quick refund) comes off. Nothing left,
+        // nothing to record.
+        const netCents = pi.amount_received - (charge.amount_refunded ?? 0)
+        if (netCents <= 0) break
 
-        const paidAt = isoFromSeconds(charge.created)
-        const now = new Date()
-        const since = addMinutes(now, -CARD_MATCH_WINDOW_MINUTES).toISOString()
-        const { data: candidates } = must(
-          await admin
-            .from('till_tickets')
-            .select('id')
-            .eq('status', 'awaiting')
-            .eq('method', 'stripe_app')
-            .eq('amount_cents', pi.amount_received)
-            .gte('created_at', since)
-            // Still in its time, or in the grace after it: a tap at minute
-            // 29 whose event lands at minute 31 still finds its sale.
-            .gt('expires_at', addMinutes(now, -STRIPE_APP_GRACE_MINUTES).toISOString())
-            .limit(2),
-          `match till ticket for ${pi.id}`
-        )
-
-        let reason: UnmatchedReason = candidates && candidates.length > 1 ? 'several_tickets' : 'no_ticket'
-        if (candidates && candidates.length === 1) {
-          const { data: settled } = must(
-            await admin.rpc('settle_till_ticket', {
-              p_ticket: candidates[0].id,
-              p_payment_intent: pi.id,
-              p_charge: charge.id,
-              p_paid_at: paidAt,
-            }),
-            `settle till ticket ${candidates[0].id}`
-          )
-          if (settled) break
-          // Another payment of the same amount took it a moment ago.
-          const { data: lost } = must(
-            await admin.from('till_tickets').select('status').eq('id', candidates[0].id).maybeSingle(),
-            `re-read till ticket ${candidates[0].id}`
-          )
-          reason = reasonFor(lost?.status ?? null)
-        } else if (!candidates || candidates.length === 0) {
-          // Nothing awaiting: say what became of the latest sale this amount
-          // was likely for. A paid one means this is a second payment.
-          const { data: latest } = must(
-            await admin
-              .from('till_tickets')
-              .select('status')
-              .eq('method', 'stripe_app')
-              .eq('amount_cents', pi.amount_received)
-              .gte('created_at', since)
-              .order('created_at', { ascending: false })
-              .limit(1)
-              .maybeSingle(),
-            `find recent till ticket for ${pi.id}`
-          )
-          reason = reasonFor(latest?.status ?? null)
-        }
-
-        await parkCardPayment(admin, must, {
+        // Settle the oldest Stripe app sale rung up for this amount shortly
+        // before the tap, or park it for staff to record (src/lib/till-ticket.ts,
+        // one rule for this and Check Stripe).
+        await matchOrParkCardPayment(admin, {
           intent: pi.id,
           charge: charge.id,
-          amountCents: pi.amount_received,
+          amountCents: netCents,
           description: pi.description ?? null,
-          paidAt,
-          reason,
+          paidAt: isoFromSeconds(charge.created),
         })
         break
       }
@@ -744,6 +697,30 @@ export async function POST(request: NextRequest) {
             : charge.payment_intent?.id
 
         if (intentId) {
+          // A Tap to Pay payment still waiting to be recorded (094): refunded
+          // in full, it is dealt with, so it leaves the list (and
+          // match_unmatched_payment refuses a dismissed row). Refunded in
+          // part, what is left is what a sale can be recorded for.
+          const stillHeld = charge.amount - (charge.amount_refunded ?? 0)
+          must(
+            stillHeld <= 0
+              ? await admin
+                  .from('stripe_unmatched_payments')
+                  .update({ dismissed_at: new Date().toISOString(), dismissed_note: 'Refunded in Stripe' })
+                  .eq('stripe_payment_intent_id', intentId)
+                  .eq('kind', 'payment')
+                  .is('matched_ticket_id', null)
+                  .is('dismissed_at', null)
+              : await admin
+                  .from('stripe_unmatched_payments')
+                  .update({ amount_cents: stillHeld })
+                  .eq('stripe_payment_intent_id', intentId)
+                  .eq('kind', 'payment')
+                  .is('matched_ticket_id', null)
+                  .is('dismissed_at', null),
+            `close parked payment for refunded ${intentId}`
+          )
+
           must(
             await admin
               .from('appointments')
@@ -986,75 +963,6 @@ async function rememberCustomer(
     }
   } catch (err) {
     void logError('stripe/webhook', err, { step: 'remember_customer', session: session.id })
-  }
-}
-
-/**
- * Every `metadata.kind` this codebase puts on a Stripe object. A
- * payment_intent.succeeded carrying one of these is ours and is settled by
- * its checkout event, never matched by amount.
- */
-const OUR_METADATA_KINDS = new Set([
-  'till_ticket',
-  'product_order',
-  'appointment_deposit',
-  'appointment_balance',
-  'membership',
-])
-
-/**
- * Park a card payment no till ticket could take (090), for staff to match on
- * Orders or the till, or for a manager to dismiss. Upserted on the intent id
- * and never overwritten, so a retried event leaves the row (and any match
- * made since) as it is.
- */
-async function parkCardPayment(
-  admin: ReturnType<typeof createAdminClient>,
-  must: <T extends { error: { message: string } | null }>(res: T, what: string) => T,
-  p: {
-    intent: string
-    charge: string | null
-    amountCents: number
-    description: string | null
-    paidAt: string
-    reason: UnmatchedReason
-  }
-): Promise<void> {
-  // A duplicate delivery may land after the first one settled a ticket with
-  // this intent; then there is nothing to park.
-  const { data: settled } = must(
-    await admin.from('till_tickets').select('id').eq('stripe_payment_intent_id', p.intent).limit(1),
-    `re-check till ticket for ${p.intent}`
-  )
-  if (settled && settled.length > 0) return
-  must(
-    await admin.from('stripe_unmatched_payments').upsert(
-      {
-        stripe_payment_intent_id: p.intent,
-        kind: 'payment',
-        stripe_charge_id: p.charge,
-        amount_cents: p.amountCents,
-        description: p.description,
-        paid_at: p.paidAt,
-        reason: p.reason,
-      },
-      { onConflict: 'stripe_payment_intent_id,kind', ignoreDuplicates: true }
-    ),
-    `park card payment ${p.intent}`
-  )
-}
-
-/** Why a payment was parked, from the state of the ticket it was likely for. */
-function reasonFor(status: string | null): UnmatchedReason {
-  switch (status) {
-    case 'cancelled':
-      return 'ticket_cancelled'
-    case 'expired':
-      return 'ticket_expired'
-    case 'paid':
-      return 'ticket_paid'
-    default:
-      return 'no_ticket'
   }
 }
 

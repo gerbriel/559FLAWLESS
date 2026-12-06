@@ -7,6 +7,10 @@ import {
   type SellablePackage,
 } from '@/components/shared/PointOfSale'
 import { isManager, isFrontDesk, type UserRole } from '@/types/database'
+import type { CardPaymentToRecord } from '@/components/shared/CardPaymentsToRecord'
+import { addMinutes, requestNow } from '@/lib/time'
+import { CARD_PAYMENTS_TO_RECORD_DAYS } from '@/lib/till-ticket'
+import { studioTimeZone } from '@/lib/csv/export'
 
 export const dynamic = 'force-dynamic'
 
@@ -30,8 +34,15 @@ export default async function SellPage() {
     redirect('/dashboard')
   }
 
-  const [{ data: products }, { data: clients }, { data: rateSetting }, { data: packages }, { data: services }] =
-    await Promise.all([
+  const [
+    { data: products },
+    { data: clients },
+    { data: rateSetting },
+    { data: packages },
+    { data: services },
+    { data: toRecord },
+    timeZone,
+  ] = await Promise.all([
     supabase
       .from('products')
       .select('id, name, sku, barcode, price_cents, stock_qty, unit, external_url, image_url, category_id, brands(name)')
@@ -70,6 +81,20 @@ export default async function SellPage() {
       .eq('requires_consultation', false)
       .order('sort_order')
       .order('id'),
+    // Card payments taken in the Stripe app that no sale accounts for yet
+    // (090, 094): the money is in, the sale is still to be written. Readable
+    // by front desk and up (RLS).
+    supabase
+      .from('stripe_unmatched_payments')
+      .select('id, amount_cents, paid_at, description')
+      .eq('kind', 'payment')
+      .is('matched_ticket_id', null)
+      .is('dismissed_at', null)
+      .gte('paid_at', addMinutes(new Date(requestNow()), -CARD_PAYMENTS_TO_RECORD_DAYS * 24 * 60).toISOString())
+      .order('paid_at', { ascending: false })
+      .limit(20),
+    // The studio's zone (the first location's), for the times shown.
+    studioTimeZone(supabase),
   ])
 
   const parsedRate = Number(rateSetting?.text_value)
@@ -154,6 +179,15 @@ export default async function SellPage() {
           .sort((a, b) => a.catOrder - b.catOrder)
           .map((x) => x.row)}
         canDiscount={isManager((profile?.role ?? 'provider') as UserRole)}
+        timeZone={timeZone}
+        toRecord={(toRecord ?? []).map(
+          (u): CardPaymentToRecord => ({
+            id: u.id,
+            amount_cents: u.amount_cents,
+            paid_at: u.paid_at,
+            description: u.description,
+          })
+        )}
       />
     </div>
   )

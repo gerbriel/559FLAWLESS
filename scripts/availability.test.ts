@@ -14,6 +14,7 @@ import {
   dayOfWeekForDateKey,
   addDaysToDateKey,
   formatTimeInTimeZone,
+  endOfDayInTimeZone,
 } from '../src/lib/time'
 
 const TZ = 'America/Los_Angeles'
@@ -248,6 +249,31 @@ test('a multi-day request returns one entry per day', () => {
   assert.equal(days[6].dateKey, '2026-09-13')
   assert.ok(days[0].slots.length > 0, 'Monday has slots')
   assert.equal(days[1].slots.length, 0, 'Tuesday does not')
+})
+
+// ── End of the studio day (094: a Stripe app ticket waits until then) ──
+test('end of day is the next local midnight', () => {
+  // 3:15 PM PST on Dec 6 -> midnight starting Dec 7, 08:00 UTC.
+  const end = endOfDayInTimeZone(new Date('2026-12-06T23:15:00Z'), TZ)
+  assert.equal(end.toISOString(), '2026-12-07T08:00:00.000Z')
+})
+
+test('end of day late in the evening UTC-wise still means the local day', () => {
+  // 11:30 PM PST Dec 6 is 07:30 UTC Dec 7: still Dec 6 at the studio.
+  const end = endOfDayInTimeZone(new Date('2026-12-07T07:30:00Z'), TZ)
+  assert.equal(end.toISOString(), '2026-12-07T08:00:00.000Z')
+})
+
+test('end of day across spring-forward is 23 hours after the start', () => {
+  // Mar 8 2026 starts 08:00 UTC (PST) and ends at 07:00 UTC Mar 9 (PDT).
+  const end = endOfDayInTimeZone(new Date('2026-03-08T20:00:00Z'), TZ)
+  assert.equal(end.toISOString(), '2026-03-09T07:00:00.000Z')
+})
+
+test('end of day across fall-back is 25 hours after the start', () => {
+  // Nov 1 2026 starts 07:00 UTC (PDT) and ends at 08:00 UTC Nov 2 (PST).
+  const end = endOfDayInTimeZone(new Date('2026-11-01T20:00:00Z'), TZ)
+  assert.equal(end.toISOString(), '2026-11-02T08:00:00.000Z')
 })
 
 console.log(`\n${passed} passed, ${failed} failed\n`)

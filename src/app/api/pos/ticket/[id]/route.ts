@@ -17,7 +17,7 @@ export const dynamic = 'force-dynamic'
  * closing it early could cancel a sale whose payment is still on its way.
  *
  * While a Stripe app ticket waits, the card payments of the same amount that
- * the webhook could not match (from the last two hours) come back with it,
+ * the webhook could not match (from the last day) come back with it,
  * for the desk to pick with one tap.
  */
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {

@@ -14,9 +14,10 @@ import { createAdminClient } from '@/lib/supabase/admin'
  * abuse, not a determined attacker, and a guard that can take bookings down
  * is a worse liability than the abuse.
  *
- * Applied ONLY to routes a stranger can reach. Staff routes are behind auth
- * and RLS already, and the studio hammering its own till must never be
- * throttled by its own guard.
+ * Applied to routes a stranger can reach. Staff routes are behind auth and
+ * RLS already, and the studio hammering its own till must never be throttled
+ * by its own guard. The one staff exception is a call that costs a Stripe
+ * listing (stripeSync), keyed on the signed-in person via checkUserRateLimit.
  */
 
 /**
@@ -40,6 +41,9 @@ export const RATE_BUDGETS = {
   inviteAccept: { limit: 10, windowSeconds: 3600 },
   availability: { limit: 120, windowSeconds: 60 },
   checkout: { limit: 20, windowSeconds: 600 },
+  // Check Stripe on the Sales page (094): staff, keyed on the person, not the
+  // address. It lists up to 500 payments from Stripe; once a minute is plenty.
+  stripeSync: { limit: 1, windowSeconds: 60 },
 } as const
 
 /**
@@ -82,6 +86,34 @@ export async function checkRateLimit(
 
     if (error) {
       // Includes "function does not exist" — the deploy-before-migrate window.
+      console.error('rate limit check failed open', scope, error.message)
+      return { allowed: true }
+    }
+    return { allowed: data !== false }
+  } catch (err) {
+    console.error('rate limit check failed open', scope, err)
+    return { allowed: true }
+  }
+}
+
+/**
+ * The same fixed window, keyed on a signed-in user rather than an address.
+ * For staff calls whose cost is someone else's API (Check Stripe). Fails open
+ * like the rest.
+ */
+export async function checkUserRateLimit(
+  userId: string,
+  scope: keyof typeof RATE_BUDGETS
+): Promise<{ allowed: boolean }> {
+  const budget = RATE_BUDGETS[scope]
+  try {
+    const admin = createAdminClient()
+    const { data, error } = await admin.rpc('check_rate_limit', {
+      p_key: `${scope}:user:${userId}`,
+      p_limit: budget.limit,
+      p_window_seconds: budget.windowSeconds,
+    })
+    if (error) {
       console.error('rate limit check failed open', scope, error.message)
       return { allowed: true }
     }

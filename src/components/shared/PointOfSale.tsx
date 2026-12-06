@@ -44,6 +44,7 @@ import {
 } from '@/types/barcode'
 import { BarcodeScanHint, useBarcodeScanner } from './BarcodeScanner'
 import { BarcodeCameraScanner } from './BarcodeCameraScanner'
+import { CardPaymentsToRecord, type CardPaymentToRecord } from './CardPaymentsToRecord'
 import QRCode from 'qrcode'
 
 export interface SellableProduct {
@@ -184,6 +185,8 @@ export function PointOfSale({
   packages,
   services,
   canDiscount = false,
+  toRecord = [],
+  timeZone = STUDIO_TZ,
 }: {
   products: SellableProduct[]
   customers: CustomerOption[]
@@ -198,6 +201,13 @@ export function PointOfSale({
   services?: SellableService[]
   /** Manager and up: the hand-typed discount. Verified again server-side. */
   canDiscount?: boolean
+  /**
+   * Card payments taken in the Stripe app that no sale accounts for yet
+   * (094), listed above the till to be recorded. Absent = none.
+   */
+  toRecord?: CardPaymentToRecord[]
+  /** The studio's zone, for the times on the payments to record. */
+  timeZone?: string
 }) {
   const router = useRouter()
   const [search, setSearch] = useState('')
@@ -219,9 +229,22 @@ export function PointOfSale({
   // A sale rung up to be paid through Stripe (090), waiting for the webhook.
   // The receipt it will become is built now, from the sale's response, and
   // shown once the ticket reads paid.
-  const [awaiting, setAwaiting] = useState<{ ticket: TicketView; receipt: Receipt; canEmail: boolean } | null>(
-    null
-  )
+  const [awaiting, setAwaiting] = useState<{
+    ticket: TicketView
+    receipt: Receipt
+    canEmail: boolean
+    /** Parked card payments of the same amount, from the sale's response. */
+    candidates: UnmatchedCandidate[]
+  } | null>(null)
+  // Recording a sale for a card payment already taken in the Stripe app
+  // (094). Paid by is locked to it, and the sale is taken only when the
+  // server's price for it equals the charge to the cent.
+  const [recordingPick, setRecording] = useState<CardPaymentToRecord | null>(null)
+  // Recorded or dismissed elsewhere (the list refreshed without it): let go.
+  const recording =
+    recordingPick && toRecord.some((r) => r.id === recordingPick.id) ? recordingPick : null
+  // The server's price for the sale as it stands, keyed by what was asked.
+  const [quote, setQuote] = useState<{ key: string; total: number | null; message: string | null } | null>(null)
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
@@ -512,7 +535,8 @@ export function PointOfSale({
   const owedSelected = balances
     .filter((b) => applyTo.includes(b.id))
     .reduce((sum, b) => sum + b.owed_cents, 0)
-  const towardBalance = sellingPackage ? 0 : Math.min(owedSelected, customCents)
+  // A card payment already taken records one sale, never old balances.
+  const towardBalance = sellingPackage || recording ? 0 : Math.min(owedSelected, customCents)
   const customExtra = customCents - towardBalance
 
   // One cue at a time, cleared a beat after the animation ends. Guarded by seq
@@ -654,6 +678,91 @@ export function PointOfSale({
   const total = sellingPackage
     ? subtotal
     : servicesDue - serviceDiscount + productsDue - productDiscount + customExtra + tax + towardBalance
+
+  /** How the money is taken: locked to the Stripe app while recording a payment. */
+  const payBy = recording ? 'stripe_app' : method
+  const throughStripeNow = payBy === 'phone_link' || payBy === 'stripe_app'
+
+  /** The sale as the route takes it. Product ids and quantities, never a price. */
+  function saleBody(walkInName: string) {
+    return {
+      clientId: customerId || null,
+      guestName: customerId ? null : walkInName,
+      items: lines.map((l) => ({ productId: l.product.id, qty: l.qty })),
+      serviceIds: serviceLines.map((l) => l.id),
+      custom:
+        customCents > 0
+          ? {
+              description: customDesc.trim() || 'Visit balance',
+              amountCents: customCents,
+              taxable: customTaxable,
+            }
+          : null,
+      applyToAppointments: customerId && customCents > 0 && !throughStripeNow ? applyTo : [],
+      paymentMethod: payBy,
+      notes: notes.trim() || null,
+      discountCents: manualDiscount,
+      unmatchedPaymentId: recording?.id ?? null,
+    }
+  }
+
+  // While recording, the server prices the sale as it stands (nothing is
+  // written) and that figure, not the preview, is what must equal the charge.
+  const quoteKey =
+    recording && hasLines && !sellingPackage ? JSON.stringify(saleBody(walkIn.trim() || 'Walk-in')) : ''
+  useEffect(() => {
+    if (!quoteKey) return
+    let alive = true
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await fetch('/api/pos/sale', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...JSON.parse(quoteKey), quoteOnly: true }),
+          })
+          const data = await res.json().catch(() => ({}))
+          if (!alive) return
+          setQuote(
+            res.ok && typeof data.quote?.total_cents === 'number'
+              ? { key: quoteKey, total: data.quote.total_cents, message: null }
+              : { key: quoteKey, total: null, message: data.message ?? 'Could not price the sale.' }
+          )
+        } catch {
+          if (alive) setQuote({ key: quoteKey, total: null, message: 'Could not reach the till.' })
+        }
+      })()
+    }, 300)
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [quoteKey])
+  const quoted = quote && quote.key === quoteKey ? quote : null
+  // What the sale comes to, as far as anyone can say yet.
+  const recordCents = quoted?.total ?? total
+  const shortBy = recording ? recording.amount_cents - recordCents : 0
+  const recordReady =
+    !!recording && !!quoted && quoted.total !== null && quoted.total === recording.amount_cents
+
+  /** Make up what the sale is short of the charge with an untaxed custom amount. */
+  function addDifference() {
+    if (!recording || shortBy <= 0) return
+    if (customCents === 0) {
+      setCustomAmount(String(shortBy))
+      setCustomDesc('Balance of card payment')
+      setCustomTaxable(false)
+    } else if (!customTaxable) {
+      setCustomAmount(String(customCents + shortBy))
+      if (!customDesc.trim()) setCustomDesc('Balance of card payment')
+    }
+  }
+
+  function startRecording(row: CardPaymentToRecord) {
+    setRecording(row)
+    setPackageId(null)
+    if (mode === 'prepaid') setMode('custom')
+  }
 
   /** Clear the running sale, for when a package is to be sold instead. */
   function clearSale() {
@@ -843,7 +952,7 @@ export function PointOfSale({
       toast.error('Pick a package first.')
       return
     }
-    if (method === 'phone_link' || method === 'stripe_app') {
+    if (recording || method === 'phone_link' || method === 'stripe_app') {
       toast.error('A package is paid at the counter. Pick another way to pay.')
       return
     }
@@ -915,7 +1024,11 @@ export function PointOfSale({
       toast.error('Pick a client or type a name for the walk-in.')
       return
     }
-    const throughStripe = method === 'phone_link' || method === 'stripe_app'
+    if (recording && !recordReady) {
+      toast.error('The sale has to come to exactly what the card was charged.')
+      return
+    }
+    const throughStripe = throughStripeNow
     if (throughStripe && towardBalance > 0) {
       toast.error('An old balance cannot ride on a card payment through Stripe.', {
         description: 'Untick it under Pay off first, or pick another way to pay.',
@@ -928,28 +1041,41 @@ export function PointOfSale({
       const res = await fetch('/api/pos/sale', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientId: customerId || null,
-          guestName: customerId ? null : walkIn.trim(),
-          items: lines.map((l) => ({ productId: l.product.id, qty: l.qty })),
-          serviceIds: serviceLines.map((l) => l.id),
-          custom:
-            customCents > 0
-              ? {
-                  description: customDesc.trim() || 'Visit balance',
-                  amountCents: customCents,
-                  taxable: customTaxable,
-                }
-              : null,
-          applyToAppointments: customerId && customCents > 0 && !throughStripe ? applyTo : [],
-          paymentMethod: method,
-          notes: notes.trim() || null,
-          discountCents: manualDiscount,
-        }),
+        body: JSON.stringify(saleBody(walkIn.trim())),
       })
       const data = await res.json()
 
       if (!res.ok) {
+        if (data.error === 'payment_not_open') {
+          // Recorded or dismissed elsewhere a moment ago.
+          toast.error(data.message)
+          setRecording(null)
+          router.refresh()
+          return
+        }
+        if (data.error === 'paid_by_other') {
+          // The sale went through, paid by another tap of the same amount;
+          // the picked payment stays on the list.
+          toast.warning(data.message, { duration: 20000 })
+          clearSale()
+          setRecording(null)
+          router.refresh()
+          return
+        }
+        if (data.visit_recorded) {
+          // Recording against a card payment failed after the visit was
+          // written. Cancelled, its services stay on the counter to try
+          // again; left owing, they come off so it is not recorded twice.
+          toast.error(data.message, { duration: 20000 })
+          if (!data.visit_cancelled) {
+            setServiceLines([])
+            setDiscount('')
+          }
+          setRecording(null)
+          setBalancesSeq((n) => n + 1)
+          router.refresh()
+          return
+        }
         if (data.error === 'visit_recorded_unpaid') {
           // The visit stands on the client's record, owing. Its lines come off
           // the counter so a second Take cannot record it twice; the products
@@ -1002,10 +1128,12 @@ export function PointOfSale({
           ticket: data.ticket as TicketView,
           receipt: built,
           canEmail: !!customerId && !!customers.find((c) => c.id === customerId)?.email,
+          candidates: (data.candidates ?? []) as UnmatchedCandidate[],
         })
       } else {
         setReceipt(built)
       }
+      setRecording(null)
       clearSale()
       setCustomerId('')
       setWalkIn('')
@@ -1025,6 +1153,7 @@ export function PointOfSale({
         ticket={awaiting.ticket}
         customer={awaiting.receipt.customer}
         canEmail={awaiting.canEmail}
+        initialCandidates={awaiting.candidates}
         onPaid={() => {
           setReceipt(awaiting.receipt)
           setAwaiting(null)
@@ -1182,6 +1311,14 @@ export function PointOfSale({
   }
 
   return (
+    <>
+      <CardPaymentsToRecord
+        rows={toRecord}
+        recordingId={recording?.id ?? null}
+        timeZone={timeZone}
+        disabled={busy}
+        onRecord={startRecording}
+      />
     <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_22rem]">
       <div>
         {/* Always drawn, since a typed-in amount is always on offer — and it
@@ -1246,7 +1383,7 @@ export function PointOfSale({
             </p>
 
             <div className="mt-6 space-y-4 border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
-              {balances.length > 0 && (
+              {balances.length > 0 && !recording && (
                 <fieldset className="space-y-2">
                   <legend className="label-caps mb-2 text-[var(--color-muted)]">
                     Pay off first
@@ -1869,9 +2006,59 @@ export function PointOfSale({
             </div>
             <div className="flex justify-between pt-1 text-base">
               <dt>Total</dt>
-              <dd className="tabular-nums">{formatMoney(total)}</dd>
+              <dd className="tabular-nums">{formatMoney(recording && quoted?.total != null ? quoted.total : total)}</dd>
             </div>
+            {recording && (
+              <>
+                <div className="flex justify-between border-t border-[var(--color-border)] pt-2">
+                  <dt className="text-[var(--color-muted)]">Charged</dt>
+                  <dd className="tabular-nums">{formatMoney(recording.amount_cents)}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-[var(--color-muted)]">Difference</dt>
+                  <dd
+                    className={cn(
+                      'tabular-nums',
+                      recordReady ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
+                    )}
+                  >
+                    {!hasLines
+                      ? formatMoney(recording.amount_cents)
+                      : !quoted
+                        ? 'Checking…'
+                        : quoted.total === null
+                          ? 'Not priced'
+                          : shortBy === 0
+                            ? 'Matches'
+                            : shortBy > 0
+                              ? `${formatMoney(shortBy)} short`
+                              : `${formatMoney(-shortBy)} over`}
+                  </dd>
+                </div>
+              </>
+            )}
           </dl>
+
+          {recording && (quoted?.total != null || !hasLines) && shortBy > 0 && (
+            customCents === 0 || !customTaxable ? (
+              <Button variant="subtle" size="sm" className="mt-3 w-full" onClick={addDifference}>
+                Add the difference as a custom amount
+              </Button>
+            ) : (
+              <p className="mt-3 text-xs text-[var(--color-muted)]">
+                Raise the custom amount by {formatMoney(shortBy)} to match the card.
+              </p>
+            )
+          )}
+          {recording && quoted && quoted.total !== null && shortBy < 0 && (
+            <p className="mt-3 text-xs leading-relaxed text-amber-700 dark:text-amber-400">
+              This sale is {formatMoney(-shortBy)} more than the card was charged. Take something
+              off, or record the rest as its own sale.
+            </p>
+          )}
+          {recording && quoted && quoted.total === null && quoted.message && (
+            <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">{quoted.message}</p>
+          )}
 
           {/* The manager's hand on the price — off before tax, re-verified
               and capped server-side. Absent for everyone else. */}
@@ -1928,7 +2115,7 @@ export function PointOfSale({
             </p>
           )}
 
-          {customerId && owedTotal > 0 && !sellingPackage && customCents === 0 && (
+          {customerId && owedTotal > 0 && !sellingPackage && customCents === 0 && !recording && (
             <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">
               They owe {formatMoney(owedTotal)} on{' '}
               {balances.length === 1 ? 'a visit' : `${balances.length} visits`}. This sale does not
@@ -1949,6 +2136,21 @@ export function PointOfSale({
             </Field>
           )}
 
+          {recording ? (
+            <div>
+              <p className="label-caps mb-1.5 text-[var(--color-muted)]">Paid by</p>
+              <p className="text-sm">
+                Card via Stripe app, already charged {formatMoney(recording.amount_cents)}
+              </p>
+              <button
+                type="button"
+                onClick={() => setRecording(null)}
+                className="mt-1 text-xs text-[var(--color-muted)] underline underline-offset-4 hover:text-[var(--color-foreground)]"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
           <Field
             label="Paid by"
             htmlFor="pos_method"
@@ -1977,6 +2179,7 @@ export function PointOfSale({
               <option value="other">Other</option>
             </Select>
           </Field>
+          )}
 
           <Field label="Note" htmlFor="pos_note">
             <Input
@@ -1991,14 +2194,21 @@ export function PointOfSale({
             onClick={ringUp}
             disabled={
               busy ||
+              (recording !== null && (sellingPackage || !recordReady)) ||
               (sellingPackage
                 ? chosenPackage === null
                 : !hasLines || (customCents > 0 && customExtra > 0 && !customDesc.trim()))
             }
             className="w-full"
           >
-            {busy ? 'Ringing up…' : `Take ${formatMoney(total)}`}
+            {busy ? (recording ? 'Recording…' : 'Ringing up…') : recording ? 'Record sale' : `Take ${formatMoney(total)}`}
           </Button>
+
+          {recording && sellingPackage && (
+            <p className="text-xs leading-relaxed text-[var(--color-muted)]">
+              A package is paid at the counter, so it cannot be recorded against a card payment.
+            </p>
+          )}
 
           {sellingPackage && (
             <p className="text-xs leading-relaxed text-[var(--color-muted)]">
@@ -2009,6 +2219,7 @@ export function PointOfSale({
         </div>
       </aside>
     </div>
+    </>
   )
 }
 
@@ -2061,17 +2272,20 @@ function AwaitingPayment({
   ticket,
   customer,
   canEmail,
+  initialCandidates,
   onPaid,
   onClose,
 }: {
   ticket: TicketView
   customer: string
   canEmail: boolean
+  /** Card payments of this amount already waiting, from the sale's response (094). */
+  initialCandidates?: UnmatchedCandidate[]
   onPaid: () => void
   onClose: () => void
 }) {
   const [status, setStatus] = useState<'awaiting' | 'paid' | 'cancelled' | 'expired' | 'lost'>('awaiting')
-  const [candidates, setCandidates] = useState<UnmatchedCandidate[]>([])
+  const [candidates, setCandidates] = useState<UnmatchedCandidate[]>(initialCandidates ?? [])
   const [qr, setQr] = useState<string | null>(null)
   const [now, setNow] = useState(0)
   const [working, setWorking] = useState<string | null>(null)
@@ -2196,8 +2410,8 @@ function AwaitingPayment({
         </p>
         {status === 'cancelled' && !isPhone && (
           <p className="mt-3 text-sm leading-relaxed text-[var(--color-muted)]">
-            If you already tapped the card, it will show under Orders, Card payments not matched to
-            a sale.
+            If you already tapped the card, it shows on the Sales page under Card payments to
+            record.
           </p>
         )}
         <div className="mt-6">
@@ -2211,9 +2425,15 @@ function AwaitingPayment({
     <div className="mt-10 max-w-md border border-[var(--color-border)] bg-[var(--color-surface)] p-8">
       <p className="label-caps text-[var(--color-muted)]">Awaiting payment · {customer}</p>
       <p className="display mt-3 text-5xl tabular-nums">{formatMoney(ticket.amount_cents)}</p>
-      {left !== null && (
-        <p className="mt-2 text-xs tabular-nums text-[var(--color-muted)]">
-          {left > 0 ? `Closes in ${clockOf(left)}` : 'Closing now'}
+      {isPhone ? (
+        left !== null && (
+          <p className="mt-2 text-xs tabular-nums text-[var(--color-muted)]">
+            {left > 0 ? `Closes in ${clockOf(left)}` : 'Closing now'}
+          </p>
+        )
+      ) : (
+        <p className="mt-2 text-xs text-[var(--color-muted)]">
+          Waits until the end of the day. A charge taken any time before then completes it.
         </p>
       )}
 
@@ -2269,7 +2489,8 @@ function AwaitingPayment({
             <div className="mt-5 border-t border-[var(--color-border)] pt-4">
               <p className="label-caps text-[var(--color-muted)]">Card payments for this amount</p>
               <p className="mt-1 text-xs text-[var(--color-muted)]">
-                Stripe could not tell which sale these were for. Pick the one you just took.
+                Charged in the Stripe app and not recorded on any sale yet. Pick the one for this
+                sale.
               </p>
               <ul className="mt-3 space-y-2">
                 {candidates.map((c) => (

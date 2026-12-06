@@ -184,6 +184,15 @@ export function addMinutes(instant: Date, minutes: number): Date {
   return new Date(instant.getTime() + minutes * MINUTE_MS)
 }
 
+/**
+ * The next local midnight in `timeZone` after `instant`: the end of that
+ * studio day. Built from the date key, so a DST day (23 or 25 hours) ends at
+ * its own midnight, not 24 hours on.
+ */
+export function endOfDayInTimeZone(instant: Date, timeZone: string): Date {
+  return zonedTimeToUtc(addDaysToDateKey(dateKeyInTimeZone(instant, timeZone), 1), '00:00', timeZone)
+}
+
 /** e.g. '9:00 AM' — rendered in the studio's zone, not the viewer's. */
 export function formatTimeInTimeZone(instant: Date, timeZone: string): string {
   return instant.toLocaleTimeString('en-US', {

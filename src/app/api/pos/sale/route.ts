@@ -7,11 +7,13 @@ import { multibuyDiscountCents, multibuyPromo, type PromotionRule } from '@/lib/
 import { isFrontDesk, isManager, type UserRole } from '@/types/database'
 import { currentMembershipPerks } from '@/lib/memberships'
 import { bestProductPerk, type PerkUnit } from '@/lib/member-product-perks'
-import { pricePosServices, recordPosVisit, type PosPaymentMethod, type PosVisit } from '@/lib/pos-visit'
+import { quotePosVisit, recordPosVisit, type PosPaymentMethod, type PosVisit } from '@/lib/pos-visit'
 import type Stripe from 'stripe'
 import { queueNotificationEmails } from '@/lib/notification-email'
 import { getStripe, siteUrl, stripeConfigured } from '@/lib/stripe'
 import { addMinutes } from '@/lib/time'
+import { RECORDABLE_REASONS, RECORD_LATER_WINDOW_MINUTES, ticketExpiresAt } from '@/lib/till-ticket'
+import { formatMoney } from '@/lib/utils'
 
 export const dynamic = 'force-dynamic'
 
@@ -78,6 +80,18 @@ const SaleSchema = z
     notes: z.string().trim().max(500).nullish(),
     /** Manager-only, verified below. Integer cents off before tax. */
     discountCents: z.number().int().min(0).max(1_000_000).default(0),
+    /**
+     * Recording a sale for a card payment already taken in the Stripe app
+     * (094): the parked stripe_unmatched_payments row it is for. Stripe app
+     * only. The sale must come to that payment's amount to the cent, or
+     * nothing is written.
+     */
+    unmatchedPaymentId: z.number().int().positive().nullish(),
+    /**
+     * Price the sale and write nothing: `{ quote: { total_cents } }`. What the
+     * till's Record sale button checks against the charge before it lets go.
+     */
+    quoteOnly: z.boolean().default(false),
   })
   .refine((v) => v.clientId || v.guestName, {
     message: 'Name the customer, even if only as a walk-in.',
@@ -100,9 +114,14 @@ const SaleSchema = z
         'An old balance cannot ride on a card payment through Stripe. Untick it under Pay off first, or take it on its own.',
     }
   )
+  // A quote writes nothing; settling old balances is writing.
+  .refine((v) => !v.quoteOnly || v.applyToAppointments.length === 0, {
+    message: 'A quote cannot settle old balances.',
+  })
+  .refine((v) => !v.unmatchedPaymentId || v.paymentMethod === 'stripe_app', {
+    message: 'A card payment already taken is recorded as Card via Stripe app.',
+  })
 
-/** Minutes a till ticket waits before it lapses (090). */
-const TICKET_MINUTES = 30
 /** Stripe will not charge a card less than this, in cents. */
 const STRIPE_MINIMUM_CENTS = 50
 
@@ -145,6 +164,27 @@ const DEFAULT_TAX_RATE = 0.0835
  * opening the ticket or the session cancels the pending order and answers
  * like an order failure (409 `visit_recorded_unpaid` when a visit stands).
  * Old balances (`applyToAppointments`) are refused with these two methods.
+ * A Stripe app ticket waits until the end of the studio day (094); a phone
+ * link ticket, 30 minutes.
+ *
+ * The card charged first (094). Staff usually tap the card in the Stripe app
+ * and ring the sale up later:
+ *   * `unmatchedPaymentId` names the parked payment the sale is being
+ *     recorded for. It must be a whole payment, still open (not matched, not
+ *     dismissed), and the sale (priced here, before anything is written) must
+ *     come to its amount to the cent, or 409 `amount_mismatch` with both
+ *     figures and nothing written. Then the sale is written and its ticket
+ *     opened exactly as above, and match_unmatched_payment settles it, the
+ *     same function and the same result as a match made on Orders. The
+ *     ticket is read back: paid by THAT intent is success (a paid sale's
+ *     answer plus `matched_payment_id`); paid by another intent is 409
+ *     `paid_by_other`; otherwise the ticket is cancelled (no later match can
+ *     revive it), the visit this request wrote is cancelled, and the 409
+ *     says the card payment is still waiting to be recorded.
+ *   * Without it, nothing is settled here. The open parked payments of the
+ *     same amount from the last 12 hours that no sale has claimed come back
+ *     as `candidates`, for staff to confirm one with a tap on the waiting
+ *     card.
  */
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
@@ -187,6 +227,34 @@ export async function POST(request: NextRequest) {
     notes,
   } = parsed.data
   const admin = createAdminClient()
+  const { unmatchedPaymentId, quoteOnly } = parsed.data
+
+  // The card payment this sale is being recorded for (094): Stripe's word
+  // that the money moved, parked by the webhook or Check Stripe.
+  let charged: { id: number; amountCents: number; intent: string } | null = null
+  if (unmatchedPaymentId && !quoteOnly) {
+    const { data: row, error: rowError } = await admin
+      .from('stripe_unmatched_payments')
+      .select('id, kind, amount_cents, matched_ticket_id, dismissed_at, stripe_payment_intent_id')
+      .eq('id', unmatchedPaymentId)
+      .maybeSingle()
+    if (rowError) {
+      return NextResponse.json(
+        { error: 'lookup_failed', message: 'Could not read that card payment.' },
+        { status: 500 }
+      )
+    }
+    if (!row || row.kind !== 'payment' || row.matched_ticket_id !== null || row.dismissed_at !== null) {
+      return NextResponse.json(
+        {
+          error: 'payment_not_open',
+          message: 'That card payment has already been recorded or dismissed. Refresh and pick another.',
+        },
+        { status: 409 }
+      )
+    }
+    charged = { id: row.id, amountCents: row.amount_cents, intent: row.stripe_payment_intent_id }
+  }
 
   // Taken through Stripe (090): the sale is written exactly as below, but the
   // money is not recorded and the order waits at pending_payment. What the
@@ -451,31 +519,71 @@ export async function POST(request: NextRequest) {
   // The manager's typed discount, verified here: anyone else loses the field.
   let typedDiscount = isManager(staffRole) ? parsed.data.discountCents : 0
 
-  // ── A card minimum, checked before anything is written ───────
-  // Stripe will not charge under 50 cents. The services are priced read-only
-  // here (the visit is not written yet), and the figure is an upper bound: a
-  // membership can only take more off. Under the floor and above zero is
-  // refused now; a sale a membership brings under it after the visit exists
-  // gets the same code in its 409 (see openTicket).
-  if (throughStripe) {
-    const servicesCents = serviceIds.length > 0 ? await pricePosServices(admin, serviceIds) : 0
-    if (servicesCents !== null) {
-      const productDeal = Math.max(multibuyCents, memberBest?.off ?? 0)
-      const productsAfterDeal = Math.max(productSubtotal - productDeal, 0)
-      const leftoverDiscount = Math.max(typedDiscount - servicesCents, 0)
-      const productsDue = Math.max(productsAfterDeal - leftoverDiscount, 0)
-      const taxEstimate = Math.round((productsDue + (custom?.taxable ? customCents : 0)) * taxRate)
-      const estimate =
-        Math.max(servicesCents - typedDiscount, 0) + productsDue + customCents + taxEstimate
-      if (estimate > 0 && estimate < STRIPE_MINIMUM_CENTS) {
+  /**
+   * What the sale comes to, before anything is written: the services as
+   * recordPosVisit will price them (membership by a dry run of the same
+   * counts), then the products, the custom line and tax as priceSale below
+   * prices them. Exact unless something changes underneath (a perk use or an
+   * included session spent elsewhere in between, which can only move it);
+   * the ticket's own amount is checked again once the sale is written.
+   */
+  async function quoteSale(): Promise<number | null> {
+    let servicesDue = 0
+    let leftover = typedDiscount
+    if (serviceIds.length > 0) {
+      const q = await quotePosVisit(admin, { clientId: clientId ?? null, serviceIds, discountCents: typedDiscount })
+      if (!q) return null
+      servicesDue = q.totalCents
+      leftover = Math.max(typedDiscount - q.discountCents, 0)
+    }
+    if (lines.length === 0 && customCents <= 0) return servicesDue
+    // The better single deal (priceSale's rule), then the manager's leftover.
+    const deal = Math.max(multibuyCents, memberBest?.off ?? 0)
+    const manual = Math.min(leftover, Math.max(productSubtotal - deal, 0))
+    const off = deal + manual
+    const taxable = Math.max(productSubtotal - off, 0) + (custom?.taxable ? customCents : 0)
+    // orders total (076): subtotal less discount plus tax, floored at zero.
+    return servicesDue + Math.max(productSubtotal + customCents - off + Math.round(taxable * taxRate), 0)
+  }
+
+  if (throughStripe || quoteOnly) {
+    const quoted = await quoteSale()
+    if (quoteOnly) {
+      if (quoted === null) {
         return NextResponse.json(
-          {
-            error: 'below_card_minimum',
-            message: 'Stripe cannot charge a card under $0.50. Take this one as cash.',
-          },
+          { error: 'not_priced', message: 'One of those services is not sellable right now.' },
           { status: 409 }
         )
       }
+      return NextResponse.json({ ok: true, quote: { total_cents: quoted } })
+    }
+    // ── A card minimum, checked before anything is written ───────
+    // Stripe will not charge under 50 cents. Under the floor and above zero
+    // is refused now; a sale that comes under it after the visit exists gets
+    // the same code in its 409 (see openTicket).
+    if (quoted !== null && quoted > 0 && quoted < STRIPE_MINIMUM_CENTS && !charged) {
+      return NextResponse.json(
+        {
+          error: 'below_card_minimum',
+          message: 'Stripe cannot charge a card under $0.50. Take this one as cash.',
+        },
+        { status: 409 }
+      )
+    }
+    // ── The card already charged: the sale must be that, to the cent ──
+    if (charged && quoted !== charged.amountCents) {
+      return NextResponse.json(
+        {
+          error: 'amount_mismatch',
+          message:
+            quoted === null
+              ? 'One of those services is not sellable right now, so the sale cannot be priced.'
+              : `The card was charged ${formatMoney(charged.amountCents)} and this sale comes to ${formatMoney(quoted)}. Make them match, then record it.`,
+          charged_cents: charged.amountCents,
+          sale_cents: quoted,
+        },
+        { status: 409 }
+      )
     }
   }
 
@@ -577,7 +685,7 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date()
-    const expiresAt = addMinutes(now, TICKET_MINUTES)
+    const expiresAt = await ticketExpiresAt(admin, paymentMethod as 'phone_link' | 'stripe_app', now)
     const { data: ticket, error: ticketError } = await admin
       .from('till_tickets')
       .insert({
@@ -672,14 +780,203 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  /**
+   * The visit this request wrote, cancelled (094, record path only): the
+   * sale it belonged to was not recorded against the card, so it is not left
+   * on the book owing. The same change staff make to cancel a visit; 078's
+   * trigger hands back any membership session it spent. Never a visit this
+   * request did not write.
+   */
+  async function cancelOwnVisit(): Promise<boolean> {
+    if (!visit) return false
+    const { data, error } = await admin
+      .from('appointments')
+      .update({
+        status: 'cancelled',
+        cancelled_at: new Date().toISOString(),
+        cancellation_reason: 'Till sale not recorded against the card payment',
+      })
+      .eq('id', visit.appointmentId)
+      .neq('status', 'cancelled')
+      .select('id')
+    if (error) {
+      void logError('pos/sale', error.message, { step: 'cancel_own_visit', appointment_id: visit.appointmentId })
+      return false
+    }
+    return (data ?? []).length > 0
+  }
+
+  /**
+   * A record-path failure (094). Never says nothing was charged: the card
+   * was, and that payment is still waiting to be recorded.
+   */
+  function recordFailed(error: string, message: string, visitCancelled: boolean, saleCents: number) {
+    const visitNote = !visit
+      ? ''
+      : visitCancelled
+        ? ' The treatment rung up with it was cancelled, so nothing is left owing on the book.'
+        : " The treatment rung up with it is on the client's record with that balance owing."
+    return NextResponse.json(
+      {
+        error,
+        message: `${message}${visitNote} The card payment is still waiting to be recorded.`,
+        charged_cents: charged!.amountCents,
+        sale_cents: saleCents,
+        ...(visit ? { visit: visitPart, visit_recorded: true, visit_cancelled: visitCancelled } : {}),
+      },
+      { status: 409 }
+    )
+  }
+
+  /** The sale came to nothing once written, though a card was charged for it. */
+  async function wroteNothingToCharge() {
+    const visitCancelled = await cancelOwnVisit()
+    return recordFailed(
+      'amount_mismatch',
+      `The card was charged ${formatMoney(charged!.amountCents)} but the sale came to nothing once written, so it was not recorded against it.`,
+      visitCancelled,
+      0
+    )
+  }
+
+  type OpenTicket = Extract<Awaited<ReturnType<typeof openTicket>>, { ok: true }>['ticket']
+  type Candidate = { id: number; payment_intent_id: string; amount_cents: number; description: string | null; paid_at: string }
+
+  /**
+   * Let a record-path ticket go as CANCELLED (cancel_till_ticket, as the
+   * signed-in front desk member: the pending order cancelled), so no later
+   * match on Orders can revive it, and cancel the visit this request wrote.
+   * Returns whether that visit was cancelled.
+   */
+  async function letGo(ticketId: number, orderId: number | null): Promise<boolean> {
+    const { error } = await supabase.rpc('cancel_till_ticket', { p_ticket: ticketId })
+    if (error) {
+      void logError('pos/sale', error.message, { step: 'ticket_let_go', ticket_id: ticketId })
+      await admin.from('till_tickets').update({ status: 'cancelled' }).eq('id', ticketId).eq('status', 'awaiting')
+      if (orderId) {
+        await admin.from('orders').update({ status: 'cancelled' }).eq('id', orderId).eq('status', 'pending_payment')
+      }
+    }
+    return cancelOwnVisit()
+  }
+
+  /**
+   * After the ticket opens (094).
+   *
+   * Recording a payment already taken: settle with exactly that payment
+   * (match_unmatched_payment, the same function and result as a match on
+   * Orders), then read back which intent paid the ticket. Anything else and
+   * the answer is a 409, never a success.
+   *
+   * A Stripe app sale rung up without one is never settled here: the open
+   * parked payments of its amount from the last 12 hours that no sale has
+   * claimed come back as `candidates`, for staff to confirm with one tap.
+   */
+  async function settleNow(
+    ticket: OpenTicket,
+    orderId: number | null
+  ): Promise<
+    | { ok: true; matchedPaymentId: number | null; candidates: Candidate[] }
+    | { ok: false; response: NextResponse }
+  > {
+    if (charged) {
+      if (ticket.amount_cents !== charged.amountCents) {
+        const visitCancelled = await letGo(ticket.id, orderId)
+        return {
+          ok: false,
+          response: recordFailed(
+            'amount_mismatch',
+            `The card was charged ${formatMoney(charged.amountCents)} but the sale came to ${formatMoney(ticket.amount_cents)} once written, so it was not recorded against it.`,
+            visitCancelled,
+            ticket.amount_cents
+          ),
+        }
+      }
+      const { error } = await admin.rpc('match_unmatched_payment', {
+        p_id: charged.id,
+        p_ticket: ticket.id,
+      })
+      if (error) void logError('pos/sale', error.message, { step: 'match_payment', ticket_id: ticket.id })
+      // Whatever the call said, the ticket says what happened.
+      const { data: after } = await admin
+        .from('till_tickets')
+        .select('status, stripe_payment_intent_id')
+        .eq('id', ticket.id)
+        .maybeSingle()
+      if (after?.status === 'paid' && after.stripe_payment_intent_id === charged.intent) {
+        return { ok: true, matchedPaymentId: charged.id, candidates: [] }
+      }
+      if (after?.status === 'paid') {
+        // Another tap of the same amount reached this new ticket first. The
+        // sale is paid, by that payment; the one picked stays to be recorded.
+        return {
+          ok: false,
+          response: NextResponse.json(
+            {
+              error: 'paid_by_other',
+              message:
+                'A different card payment of the same amount landed on this sale a moment ago, so the sale is recorded as paid by that one. The payment you picked is still waiting to be recorded.',
+              charged_cents: charged.amountCents,
+              sale_cents: ticket.amount_cents,
+            },
+            { status: 409 }
+          ),
+        }
+      }
+      const visitCancelled = await letGo(ticket.id, orderId)
+      return {
+        ok: false,
+        response: recordFailed(
+          'match_failed',
+          'That card payment could not be tied to this sale (it may have just been recorded on another), so the sale was not recorded.',
+          visitCancelled,
+          ticket.amount_cents
+        ),
+      }
+    }
+
+    if (paymentMethod !== 'stripe_app') return { ok: true, matchedPaymentId: null, candidates: [] }
+
+    const { data: open, error: openError } = await admin
+      .from('stripe_unmatched_payments')
+      .select('id, stripe_payment_intent_id, amount_cents, description, paid_at')
+      .eq('kind', 'payment')
+      .eq('amount_cents', ticket.amount_cents)
+      .in('reason', RECORDABLE_REASONS)
+      .is('matched_ticket_id', null)
+      .is('dismissed_at', null)
+      .gte('paid_at', addMinutes(new Date(), -RECORD_LATER_WINDOW_MINUTES).toISOString())
+      .order('paid_at', { ascending: false })
+      .limit(10)
+    if (openError) {
+      void logError('pos/sale', openError.message, { step: 'candidates_lookup', ticket_id: ticket.id })
+    }
+    return {
+      ok: true,
+      matchedPaymentId: null,
+      candidates: (open ?? []).map((u) => ({
+        id: u.id,
+        payment_intent_id: u.stripe_payment_intent_id,
+        amount_cents: u.amount_cents,
+        description: u.description,
+        paid_at: u.paid_at,
+      })),
+    }
+  }
+
   // ── Services and nothing else: no order, the payment goes on the visit ──
   if (visit && lines.length === 0 && customCents <= 0 && throughStripe && visitCents > 0) {
     const opened = await openTicket(null, visitCents)
     if (!opened.ok) return opened.response
+    const settled = await settleNow(opened.ticket, null)
+    if (!settled.ok) return settled.response
+    const paidNow = settled.matchedPaymentId !== null
     return NextResponse.json(
       {
         ok: true,
-        awaiting: true,
+        ...(paidNow
+          ? { matched_payment_id: settled.matchedPaymentId }
+          : { awaiting: true, ticket: opened.ticket, candidates: settled.candidates }),
         order: null,
         order_lines: [],
         visit: visitPart,
@@ -690,12 +987,14 @@ export async function POST(request: NextRequest) {
         applied: [],
         applied_cents: 0,
         total_cents: visitCents,
-        ticket: opened.ticket,
       },
       { status: 201 }
     )
   }
   if (visit && lines.length === 0 && customCents <= 0) {
+    // Recorded against a card payment, but the visit came to nothing once
+    // written (a session spent meanwhile): there is nothing to tie it to.
+    if (charged) return await wroteNothingToCharge()
     const failed = await settleBalances()
     return NextResponse.json(
       {
@@ -959,7 +1258,9 @@ export async function POST(request: NextRequest) {
   // The visit this request wrote is among them, first.
   // Through Stripe nothing is recorded yet: the ticket waits for the webhook
   // with the whole of it (no old balances ride on such a sale, see above).
-  let ticket: Extract<Awaited<ReturnType<typeof openTicket>>, { ok: true }>['ticket'] | null = null
+  let ticket: OpenTicket | null = null
+  let matchedPaymentId: number | null = null
+  let candidates: Candidate[] = []
   if (throughStripe) {
     const cents = paid.total_cents + visitCents
     if (cents > 0) {
@@ -971,7 +1272,15 @@ export async function POST(request: NextRequest) {
           : null
       )
       if (!opened.ok) return opened.response
-      ticket = opened.ticket
+      const settled = await settleNow(opened.ticket, paid.id)
+      if (!settled.ok) return settled.response
+      matchedPaymentId = settled.matchedPaymentId
+      candidates = settled.candidates
+      // Settled with a payment already taken: a paid sale, not a waiting one.
+      ticket = matchedPaymentId === null ? opened.ticket : null
+    } else if (charged) {
+      await admin.from('orders').update({ status: 'cancelled' }).eq('id', paid.id).eq('status', 'pending_payment')
+      return await wroteNothingToCharge()
     } else {
       // Nothing to charge (a deal took it all): handed over now, like cash.
       await admin
@@ -988,7 +1297,8 @@ export async function POST(request: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      ...(ticket ? { awaiting: true, ticket } : {}),
+      ...(ticket ? { awaiting: true, ticket, candidates } : {}),
+      ...(matchedPaymentId !== null ? { matched_payment_id: matchedPaymentId } : {}),
       order: paid,
       // What was sold on the order, for the receipt.
       order_lines: [

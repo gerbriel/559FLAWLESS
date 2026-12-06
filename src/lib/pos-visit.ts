@@ -87,6 +87,41 @@ export async function pricePosServices(admin: Admin, serviceIds: number[]): Prom
 }
 
 /**
+ * What recordPosVisit WOULD write for these services, read-only: the same
+ * pricing, the client's membership by applyMembershipBenefit's own counts
+ * (dry run, nothing claimed), and the manual discount capped the same way.
+ * For a total that must be exact before anything exists (094: a sale
+ * recorded against a card payment already taken). Null when the services
+ * cannot be priced. The visit itself is still the authority: a session spent
+ * elsewhere in between can make the real figure lower, so callers re-check.
+ */
+export async function quotePosVisit(
+  admin: Admin,
+  opts: { clientId: string | null; serviceIds: number[]; discountCents: number }
+): Promise<{ totalCents: number; discountCents: number } | null> {
+  const providerId = await tillProviderId(admin)
+  if (!providerId) return null
+  const outcome = await priceService(providerId, opts.serviceIds, [])
+  if (!outcome.ok) return null
+  const { services } = outcome.priced
+  const subtotal = services.reduce((sum, svc) => sum + svc.price_cents, 0)
+  const membership = opts.clientId
+    ? await applyMembershipBenefit({
+        appointmentId: '',
+        clientId: opts.clientId,
+        lines: services.map((svc) => ({ serviceId: svc.id, priceCents: svc.price_cents })),
+        subtotalCents: subtotal,
+        dryRun: true,
+      })
+    : null
+  const membershipCents = membership ? membership.coveredCents + membership.discountCents : 0
+  const owed = Math.max(subtotal - membershipCents, 0)
+  const discount = Math.min(Math.max(opts.discountCents, 0), owed)
+  // appointment_derive_total (068): floored at zero.
+  return { totalCents: Math.max(owed - discount, 0), discountCents: discount }
+}
+
+/**
  * Write a completed visit for these services, now.
  *
  * `discountCents` must already be verified as the manager's (the callers

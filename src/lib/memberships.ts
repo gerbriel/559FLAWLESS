@@ -82,6 +82,13 @@ type HeldPlan = {
  * `client_membership_id` is still null, and the redemption rows carry a unique
  * key on (membership, appointment, service). A second call finds both closed
  * and changes nothing.
+ *
+ * `dryRun` writes nothing: no session is claimed and no visit is stamped. It
+ * answers what the membership WOULD take off a visit not yet written, by the
+ * same counts, for a price that must be known before anything exists (a till
+ * sale recorded against a card payment already taken, 094). Pass an empty
+ * appointmentId with it. The real call can still come out lower if another
+ * visit spends the last session in between; the caller re-checks after.
  */
 export async function applyMembershipBenefit(opts: {
   appointmentId: string
@@ -91,8 +98,10 @@ export async function applyMembershipBenefit(opts: {
   /** Everything on the visit, services and add-ons, integer cents. */
   subtotalCents: number
   now?: Date
+  dryRun?: boolean
 }): Promise<AppliedMembership | null> {
   const { appointmentId, clientId, lines, subtotalCents } = opts
+  const dryRun = opts.dryRun === true
   if (!clientId || subtotalCents <= 0) return null
 
   const supabase = createAdminClient()
@@ -184,6 +193,14 @@ export async function applyMembershipBenefit(opts: {
       if (exhausted.has(key) || (remaining.get(key) ?? 0) <= 0) continue
       seen.add(line.serviceId)
 
+      if (dryRun) {
+        claimedServiceIds.add(line.serviceId)
+        coveredCents += line.priceCents
+        sessionsSpent += 1
+        remaining.set(key, (remaining.get(key) ?? 0) - 1)
+        continue
+      }
+
       const { data: row, error } = await supabase
         .from('membership_redemptions')
         .insert({
@@ -238,6 +255,10 @@ export async function applyMembershipBenefit(opts: {
     memberPriceCents + membershipDiscountCents(discountable, plan.service_discount_pct)
 
   if (coveredCents === 0 && discountCents === 0) return null
+
+  if (dryRun) {
+    return { clientMembershipId: held.id, planName: plan.name, coveredCents, discountCents, sessionsSpent }
+  }
 
   // `is('client_membership_id', null)` is the idempotency guard: a visit that
   // has already had a membership applied is left exactly as it is.

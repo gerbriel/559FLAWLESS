@@ -108,7 +108,7 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
       const { data: waiting } = await supabase
         .from('till_tickets')
         .select('id, amount_cents, created_at, status, guest_name, profiles!till_tickets_client_id_fkey(first_name, last_name)')
-        // Awaiting, or let go in the last two hours: a payment that landed
+        // Awaiting, or let go in the last day: a payment that landed
         // just after its sale lapsed can still be matched (and revives it).
         .in('status', ['awaiting', 'expired'])
         .eq('method', 'stripe_app')
