@@ -22,7 +22,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Receipt,
-  ScanLine,
   Scissors,
   Settings,
   ShoppingBag,
@@ -112,7 +111,7 @@ const isGroup = (entry: NavEntry): entry is NavGroup => 'children' in entry
  *   list, or the menu claims a membership the page it lands on will deny.
  *   (Settings is the same shape against the directory its index renders — that
  *   section has no tab bar, and its index is the list.)
- * - A **category** has no page: Sales, Catalog, Insights. These collect
+ * - A **category** has no page: Catalog, Insights. These collect
  *   top-level routes that were never inside anything — /dashboard/sell,
  *   /dashboard/orders, /dashboard/expenses are siblings with no parent screen
  *   and no chrome of their own, so a category can group them without
@@ -189,36 +188,13 @@ const TREE: NavEntry[] = [
       { href: '/dashboard/forms/intake', label: 'Intake forms', visible: (r) => isManager(r) },
     ],
   },
+  // The till is a row of its own, still called Sales. What was taken and what
+  // went out (Orders, Expenses) are records you read, so they sit in Insights.
   {
-    // Taking money, what has been taken, and what went out again — one
-    // section, in the order the day runs. The till was a row of its own here,
-    // which put "ring this up" and "what did we ring up" three rows apart; it
-    // keeps its position in the column, now as the first thing in the group.
-    id: 'sales',
+    href: '/dashboard/sell',
     label: 'Sales',
     icon: Wallet,
-    children: [
-      {
-        href: '/dashboard/sell',
-        label: 'Sell',
-        icon: ScanLine,
-        visible: (r) => isFrontDesk(r),
-      },
-      {
-        href: '/dashboard/orders',
-        label: 'Orders',
-        icon: ShoppingBag,
-        visible: (r) => isFrontDesk(r),
-      },
-      {
-        href: '/dashboard/expenses',
-        label: 'Expenses',
-        icon: Receipt,
-        // What the studio pays in rent is a term of the business, not
-        // something the front desk needs to run the day.
-        visible: (r) => isManager(r),
-      },
-    ],
+    visible: (r) => isFrontDesk(r),
   },
   {
     // What the studio sells: time, and things. A provider sees neither the
@@ -286,6 +262,20 @@ const TREE: NavEntry[] = [
         href: '/dashboard/reports/custom',
         label: 'Custom report',
         icon: SlidersHorizontal,
+        visible: (r) => isManager(r),
+      },
+      {
+        href: '/dashboard/orders',
+        label: 'Orders',
+        icon: ShoppingBag,
+        visible: (r) => isFrontDesk(r),
+      },
+      {
+        href: '/dashboard/expenses',
+        label: 'Expenses',
+        icon: Receipt,
+        // What the studio pays in rent is a term of the business, not
+        // something the front desk needs to run the day.
         visible: (r) => isManager(r),
       },
     ],
