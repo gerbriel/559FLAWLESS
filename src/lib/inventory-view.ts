@@ -58,8 +58,12 @@ export const DEFAULT_VIEW: InventoryView = {
   q: '',
   category: '',
   brand: '',
-  sort: 'name',
-  dir: 'asc',
+  // Opens on what is on the shelf, most first, so the stocked bottles lead and
+  // the ones the brand ships (all at 0) fall to the end. Picking Quantity from
+  // the sort control or its heading still starts at SORT_DEFAULT_DIR.qty,
+  // lowest first, which is the "what is nearly gone" view.
+  sort: 'qty',
+  dir: 'desc',
 }
 
 const isSortKey = (v: string): v is SortKey => v in SORT_COLUMN
@@ -84,8 +88,14 @@ export function readView(
   if (sort === 'cost' && !allowCost) sort = DEFAULT_VIEW.sort
 
   const dirParam = (params.dir ?? '').trim()
+  // No sort in the URL means the default view, with the default view's own
+  // direction; a sort named in the URL starts at that column's natural one.
   const dir: SortDir =
-    dirParam === 'asc' || dirParam === 'desc' ? dirParam : SORT_DEFAULT_DIR[sort]
+    dirParam === 'asc' || dirParam === 'desc'
+      ? dirParam
+      : isSortKey(sortParam) && sort === sortParam
+        ? SORT_DEFAULT_DIR[sort]
+        : DEFAULT_VIEW.dir
 
   return {
     filter: (params.filter ?? DEFAULT_VIEW.filter).trim() || DEFAULT_VIEW.filter,
@@ -113,6 +123,9 @@ export function inventoryHref(view: InventoryView, patch: Partial<InventoryView>
     params.set('sort', next.sort)
     if (next.dir !== SORT_DEFAULT_DIR[next.sort]) params.set('dir', next.dir)
   } else if (next.dir !== DEFAULT_VIEW.dir) {
+    // The default column in its other direction. Named explicitly, so the URL
+    // reads back the same however it was reached.
+    params.set('sort', next.sort)
     params.set('dir', next.dir)
   }
   const qs = params.toString()
