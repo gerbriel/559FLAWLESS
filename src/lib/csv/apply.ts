@@ -846,7 +846,7 @@ function payloadFor(entity: CsvEntity, values: Record<string, CsvValue>): Payloa
   }
 
   const out = pick(values, [
-    'sku', 'name', 'slug', 'barcode', 'description', 'ingredients', 'how_to_use', 'price_cents',
+    'sku', 'name', 'slug', 'barcode', 'product_line', 'description', 'ingredients', 'how_to_use', 'price_cents',
     'cost_cents', 'taxable', 'is_retail', 'is_professional', 'unit', 'low_stock_threshold',
     'reorder_qty', 'external_url', 'is_active', 'is_featured', 'sort_order',
   ])

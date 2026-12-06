@@ -1,9 +1,9 @@
 /**
  * What the inventory list is currently showing, as one object.
  *
- * The screen has five independent controls — the stock pills, the search box,
- * the category and brand pickers and the sortable column headers — and each one
- * is a link or a navigation. Every one of them has to carry the other four, or
+ * The screen has six independent controls — the stock pills, the search box,
+ * the category, brand and line pickers and the sortable column headers — and
+ * each one is a link or a navigation. Every one of them has to carry the rest, or
  * changing the sort quietly throws away the category someone just picked.
  *
  * Both sides of the render need this: the pickers are Client Components that
@@ -24,12 +24,23 @@ export interface InventoryView {
   category: string
   /** Brand slug, or '' for every brand. */
   brand: string
+  /** Product line name exactly as stored, '' for every line, or NO_LINE for
+   *  the products that have none set. */
+  line: string
   sort: SortKey
   dir: SortDir
 }
 
-export type SortKey = 'name' | 'price' | 'cost' | 'qty'
+export type SortKey = 'name' | 'price' | 'cost' | 'qty' | 'line'
 export type SortDir = 'asc' | 'desc'
+
+/**
+ * The `line` value that means "products with no line set". Lines are free
+ * text, so the sentinel is something a person would not type as a line name;
+ * 096's check allows it in principle, and a line literally called this would
+ * simply be unreachable from the picker.
+ */
+export const NO_LINE = '__none'
 
 /** The column each sort key orders by, as postgrest names it. */
 export const SORT_COLUMN: Record<SortKey, string> = {
@@ -37,6 +48,7 @@ export const SORT_COLUMN: Record<SortKey, string> = {
   price: 'price_cents',
   cost: 'cost_cents',
   qty: 'stock_qty',
+  line: 'product_line',
 }
 
 /**
@@ -51,6 +63,8 @@ export const SORT_DEFAULT_DIR: Record<SortKey, SortDir> = {
   price: 'desc',
   cost: 'desc',
   qty: 'asc',
+  // A to Z, so the lines read like the brand's own catalogue.
+  line: 'asc',
 }
 
 export const DEFAULT_VIEW: InventoryView = {
@@ -58,6 +72,7 @@ export const DEFAULT_VIEW: InventoryView = {
   q: '',
   category: '',
   brand: '',
+  line: '',
   // Opens on what is on the shelf, most first, so the stocked bottles lead and
   // the ones the brand ships (all at 0) fall to the end. Picking Quantity from
   // the sort control or its heading still starts at SORT_DEFAULT_DIR.qty,
@@ -78,6 +93,7 @@ export function readView(
     q?: string
     category?: string
     brand?: string
+    line?: string
     sort?: string
     dir?: string
   },
@@ -102,6 +118,7 @@ export function readView(
     q: (params.q ?? '').trim(),
     category: (params.category ?? '').trim(),
     brand: (params.brand ?? '').trim(),
+    line: (params.line ?? '').trim(),
     sort,
     dir,
   }
@@ -119,6 +136,7 @@ export function inventoryHref(view: InventoryView, patch: Partial<InventoryView>
   if (next.q) params.set('q', next.q)
   if (next.category) params.set('category', next.category)
   if (next.brand) params.set('brand', next.brand)
+  if (next.line) params.set('line', next.line)
   if (next.sort !== DEFAULT_VIEW.sort) {
     params.set('sort', next.sort)
     if (next.dir !== SORT_DEFAULT_DIR[next.sort]) params.set('dir', next.dir)

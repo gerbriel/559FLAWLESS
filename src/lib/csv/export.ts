@@ -242,7 +242,7 @@ export async function exportEntity(
     const { rows, truncated } = await readAll((from, to) =>
       client
         .from('products')
-        .select('id, sku, name, slug, barcode, category_id, brand_id, description, ingredients, how_to_use, price_cents, cost_cents, taxable, is_retail, is_professional, unit, stock_qty, low_stock_threshold, reorder_qty, external_url, is_active, is_featured, sort_order')
+        .select('id, sku, name, slug, barcode, category_id, brand_id, product_line, description, ingredients, how_to_use, price_cents, cost_cents, taxable, is_retail, is_professional, unit, stock_qty, low_stock_threshold, reorder_qty, external_url, is_active, is_featured, sort_order')
         .order('sort_order')
         .order('id')
         .range(from, to)

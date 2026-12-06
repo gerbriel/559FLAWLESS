@@ -9,6 +9,7 @@ import { FilterPills, Stepper, type PillOption } from '@/components/ui/dashboard
 import { Select } from '@/components/ui/field'
 import {
   inventoryHref,
+  NO_LINE,
   SORT_DEFAULT_DIR,
   type InventoryView,
   type SortKey,
@@ -66,7 +67,7 @@ export function InventoryFilterPills({
 }
 
 /**
- * Category and brand, as two dropdowns.
+ * Category, brand and product line, as three dropdowns.
  *
  * Dropdowns rather than another row of pills: there are a dozen categories and
  * however many brands the studio stocks, and a pill row that wraps to three
@@ -80,12 +81,18 @@ export function InventoryScope({
   view,
   categories,
   brands,
+  lines,
+  noLineCount,
   sorts,
   className,
 }: {
   view: InventoryView
   categories: { slug: string; name: string; count: number }[]
   brands: { slug: string; name: string; count: number }[]
+  /** The product lines in use. A line is free text, so its name is its value. */
+  lines: { name: string; count: number }[]
+  /** Products with no line set, within the other filters. */
+  noLineCount: number
   /** Sort choices for narrow screens, where the sortable column headings are
    *  not rendered at all. Hidden from xl up, where the headings do this job. */
   sorts: { key: SortKey; label: string }[]
@@ -125,6 +132,23 @@ export function InventoryScope({
               {label(b.name, b.count)}
             </option>
           ))}
+        </Select>
+      </label>
+
+      <label className="min-w-0">
+        <span className="sr-only">Filter by product line</span>
+        <Select
+          className="w-auto min-w-40 max-lg:min-h-9 max-lg:min-w-0 max-lg:py-1 max-lg:pl-3"
+          value={view.line}
+          onChange={(e) => router.push(inventoryHref(view, { line: e.target.value }))}
+        >
+          <option value="">All lines</option>
+          {lines.map((l) => (
+            <option key={l.name} value={l.name}>
+              {label(l.name, l.count)}
+            </option>
+          ))}
+          <option value={NO_LINE}>{label('No line set', noLineCount)}</option>
         </Select>
       </label>
 

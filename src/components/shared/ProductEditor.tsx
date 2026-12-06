@@ -36,6 +36,8 @@ export interface EditableProduct {
   cost_cents: number
   /** Where clients are sent when there is none left, if anywhere. */
   external_url: string | null
+  /** The brand's line (Pro Youth, Acne Remedies, ...), or null when not set. */
+  product_line?: string | null
   /** The shop's main shot, and the extra angles beside it. */
   image_url?: string | null
   gallery?: string[]
@@ -122,15 +124,60 @@ export function ProductEditor({
   product,
   brands,
   categories,
+  lines,
 }: {
   product?: EditableProduct
   brands?: ProductRefOption[]
   categories?: ProductRefOption[]
+  /** The product lines already in use, offered as suggestions so the same line
+   *  is not spelled three ways. Typing a new one is still allowed. */
+  lines?: string[]
 }) {
   return product ? (
-    <EditProduct product={product} />
+    <EditProduct product={product} lines={lines ?? []} />
   ) : (
-    <NewProduct brands={brands ?? []} categories={categories ?? []} />
+    <NewProduct brands={brands ?? []} categories={categories ?? []} lines={lines ?? []} />
+  )
+}
+
+/** The longest line name 096's check accepts. */
+const LINE_MAX = 60
+
+/**
+ * The product line box: free text, with the lines already in use as a
+ * datalist. Trimmed on save, and empty saves null, which is "no line set".
+ */
+function LineField({
+  id,
+  value,
+  onChange,
+  lines,
+}: {
+  id: string
+  value: string
+  onChange: (next: string) => void
+  lines: string[]
+}) {
+  return (
+    <Field
+      label="Product line"
+      htmlFor={id}
+      hint="Optional. The brand's line, e.g. Pro Youth or Acne Remedies."
+    >
+      <Input
+        id={id}
+        list={`${id}_options`}
+        maxLength={LINE_MAX}
+        autoComplete="off"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <datalist id={`${id}_options`}>
+        {lines.map((line) => (
+          <option key={line} value={line} />
+        ))}
+      </datalist>
+    </Field>
   )
 }
 
@@ -146,9 +193,11 @@ export function ProductEditor({
 function NewProduct({
   brands,
   categories,
+  lines,
 }: {
   brands: ProductRefOption[]
   categories: ProductRefOption[]
+  lines: string[]
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -159,6 +208,7 @@ function NewProduct({
   const [barcode, setBarcode] = useState('')
   const [brandId, setBrandId] = useState('')
   const [categoryId, setCategoryId] = useState('')
+  const [productLine, setProductLine] = useState('')
 
   const [retail, setRetail] = useState(true)
   const [backBar, setBackBar] = useState(false)
@@ -191,6 +241,7 @@ function NewProduct({
     setBarcode('')
     setBrandId('')
     setCategoryId('')
+    setProductLine('')
     setRetail(true)
     setBackBar(false)
     setPrice('')
@@ -292,6 +343,7 @@ function NewProduct({
         barcode: code,
         brand_id: brandId ? Number(brandId) : null,
         category_id: categoryId ? Number(categoryId) : null,
+        product_line: productLine.trim().slice(0, LINE_MAX) || null,
         // Only meaningful on something a client can see.
         description: retail ? description.trim() || null : null,
         image_url: imageUrl.trim() || null,
@@ -471,6 +523,10 @@ function NewProduct({
               ))}
             </Select>
           </Field>
+
+          <div className="sm:col-span-2">
+            <LineField id="np_line" value={productLine} onChange={setProductLine} lines={lines} />
+          </div>
         </div>
 
         <div className="mt-6 space-y-3 border-t border-[var(--color-border)] pt-5">
@@ -688,7 +744,7 @@ function NewProduct({
  * step: whoever is holding the bottle is the person who knows the count, and the
  * RPC notifies the managers afterwards.
  */
-function EditProduct({ product }: { product: EditableProduct }) {
+function EditProduct({ product, lines }: { product: EditableProduct; lines: string[] }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -704,6 +760,7 @@ function EditProduct({ product }: { product: EditableProduct }) {
   const [cost, setCost] = useState(money(product.cost_cents))
   const [imageUrl, setImageUrl] = useState(product.image_url ?? null)
   const [gallery, setGallery] = useState<string[]>(product.gallery ?? [])
+  const [productLine, setProductLine] = useState(product.product_line ?? '')
 
   async function applyStock(e: React.FormEvent) {
     e.preventDefault()
@@ -774,6 +831,7 @@ function EditProduct({ product }: { product: EditableProduct }) {
         cost_cents: costCents,
         image_url: imageUrl,
         gallery,
+        product_line: productLine.trim().slice(0, LINE_MAX) || null,
       })
       .eq('id', product.id)
     setBusy(false)
@@ -1016,6 +1074,13 @@ function EditProduct({ product }: { product: EditableProduct }) {
             </span>
           </span>
         </label>
+
+        <LineField
+          id={`line_${product.id}`}
+          value={productLine}
+          onChange={setProductLine}
+          lines={lines}
+        />
 
         <Field
           label="Tell me when it drops to"

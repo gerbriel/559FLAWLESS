@@ -31,6 +31,7 @@ import { studioTimeZone } from '@/lib/csv/export'
 import { InventoryFilterPills, InventoryScope, StockStepper } from '@/components/shared/InventoryControls'
 import {
   inventoryHref,
+  NO_LINE,
   readView,
   sortHref,
   SORT_COLUMN,
@@ -55,6 +56,7 @@ interface Props {
     q?: string
     category?: string
     brand?: string
+    line?: string
     sort?: string
     dir?: string
   }>
@@ -114,7 +116,7 @@ function SortHeader({
 // One literal, however long — postgrest parses the select string at the type
 // level and a concatenation widens it to `string`.
 const PRODUCT_COLUMNS =
-  'id, sku, barcode, name, unit, stock_qty, low_stock_threshold, price_cents, cost_cents, is_retail, is_professional, is_active, external_url, image_url, gallery, brands(name), product_categories(name)'
+  'id, sku, barcode, name, unit, stock_qty, low_stock_threshold, price_cents, cost_cents, is_retail, is_professional, is_active, external_url, image_url, gallery, product_line, brands(name), product_categories(name)'
 
 export default async function InventoryPage({ searchParams }: Props) {
   const params = await searchParams
@@ -178,7 +180,13 @@ export default async function InventoryPage({ searchParams }: Props) {
     .select(PRODUCT_COLUMNS)
     .eq('is_active', true)
     .is('archived_at', null)
-    .order(SORT_COLUMN[view.sort], { ascending: view.dir === 'asc' })
+    .order(SORT_COLUMN[view.sort], {
+      ascending: view.dir === 'asc',
+      // Only product_line can be null among the sort columns. Products with no
+      // line go to the end in either direction, so flipping A to Z does not
+      // put a block of unfiled products at the top.
+      ...(view.sort === 'line' ? { nullsFirst: false } : {}),
+    })
     // Name breaks every tie. Without it two products at the same price come
     // back in whatever order the planner felt like, and the list reshuffles
     // under someone counting from it.
@@ -199,7 +207,7 @@ export default async function InventoryPage({ searchParams }: Props) {
       // Also the catalogue a scan-to-count session matches barcodes against
       // and searches by name, hence the name, SKU, barcode and unit.
       .select(
-        'id, name, sku, barcode, unit, is_retail, is_professional, stock_qty, low_stock_threshold, external_url, category_id, brand_id'
+        'id, name, sku, barcode, unit, is_retail, is_professional, stock_qty, low_stock_threshold, external_url, category_id, brand_id, product_line'
       )
       .eq('is_active', true)
       .is('archived_at', null)
@@ -211,10 +219,35 @@ export default async function InventoryPage({ searchParams }: Props) {
 
   const nameOf = (embed: unknown) => (embed as { name: string } | null)?.name ?? null
 
+  /**
+   * The product lines in use, A to Z, read off the tally rather than a table of
+   * their own: a line is free text on the product (096), so the ones that exist
+   * are exactly the ones something carries. They are the line picker's options
+   * and the editor's suggestions.
+   *
+   * The line filter is applied to the rows here rather than in the query,
+   * because whether `?line=` names a real line is only known once the tally is
+   * in. A line that matches nothing filters nothing and the picker says so,
+   * exactly as an unknown category or brand slug does above.
+   */
+  const lines = [
+    ...new Set((tally ?? []).map((p) => p.product_line).filter((l): l is string => !!l)),
+  ].sort((a, b) => a.localeCompare(b))
+  if (view.line !== NO_LINE && !lines.includes(view.line)) view.line = ''
+  const lineMatches = (line: string | null) =>
+    view.line === '' || (view.line === NO_LINE ? line === null : line === view.line)
+
   const term = view.q.toLowerCase()
   const matchesSearch = (p: ProductRow) => {
     if (!term) return true
-    const fields = [p.name, p.sku, p.barcode ?? '', nameOf(p.brands) ?? '', nameOf(p.product_categories) ?? '']
+    const fields = [
+      p.name,
+      p.sku,
+      p.barcode ?? '',
+      nameOf(p.brands) ?? '',
+      nameOf(p.product_categories) ?? '',
+      p.product_line ?? '',
+    ]
     return fields.some((field) => field.toLowerCase().includes(term))
   }
 
@@ -255,6 +288,7 @@ export default async function InventoryPage({ searchParams }: Props) {
 
   const rows = (products ?? [])
     .filter((p) => (view.filter === 'low' ? isLow(p) : true))
+    .filter((p) => lineMatches(p.product_line))
     .filter(matchesSearch)
 
   /**
@@ -273,6 +307,7 @@ export default async function InventoryPage({ searchParams }: Props) {
   type TallyRow = (typeof everything)[number]
   const inCategory = (p: TallyRow) => categoryId === null || p.category_id === categoryId
   const inBrand = (p: TallyRow) => brandId === null || p.brand_id === brandId
+  const inLine = (p: TallyRow) => lineMatches(p.product_line)
   const inPill = (p: TallyRow) =>
     view.filter === 'retail'
       ? p.is_retail
@@ -282,7 +317,7 @@ export default async function InventoryPage({ searchParams }: Props) {
           ? isLow(p)
           : true
 
-  const forPills = everything.filter((p) => inCategory(p) && inBrand(p))
+  const forPills = everything.filter((p) => inCategory(p) && inBrand(p) && inLine(p))
   const lowCount = forPills.filter(isLow).length
   const counts: Record<string, number> = {
     all: forPills.length,
@@ -294,19 +329,28 @@ export default async function InventoryPage({ searchParams }: Props) {
   const categoryOptions = (productCategories ?? []).map((c) => ({
     slug: c.slug,
     name: c.name,
-    count: everything.filter((p) => p.category_id === c.id && inPill(p) && inBrand(p)).length,
+    count: everything.filter((p) => p.category_id === c.id && inPill(p) && inBrand(p) && inLine(p))
+      .length,
   }))
   const brandOptions = (brands ?? []).map((b) => ({
     slug: b.slug,
     name: b.name,
-    count: everything.filter((p) => p.brand_id === b.id && inPill(p) && inCategory(p)).length,
+    count: everything.filter((p) => p.brand_id === b.id && inPill(p) && inCategory(p) && inLine(p))
+      .length,
   }))
+  const forLines = everything.filter((p) => inPill(p) && inCategory(p) && inBrand(p))
+  const lineOptions = lines.map((name) => ({
+    name,
+    count: forLines.filter((p) => p.product_line === name).length,
+  }))
+  const noLineCount = forLines.filter((p) => p.product_line === null).length
   // What "set the products I did not scan to 0" may touch: exactly the rows
   // this filter shows, so a shelf can be counted one category at a time.
   const scopeParts = [
     view.filter !== 'all' ? FILTERS.find((f) => f.key === view.filter)?.label : null,
     categoryId !== null ? (productCategories ?? []).find((c) => c.id === categoryId)?.name : null,
     brandId !== null ? (brands ?? []).find((b) => b.id === brandId)?.name : null,
+    view.line === NO_LINE ? 'no line set' : view.line || null,
     view.q ? `matching “${view.q}”` : null,
   ].filter(Boolean)
   const countScope = {
@@ -315,7 +359,8 @@ export default async function InventoryPage({ searchParams }: Props) {
   }
 
   /** Is anything hiding rows? The sort is not — it only reorders them. */
-  const narrowed = !!view.q || !!view.category || !!view.brand || view.filter !== 'all'
+  const narrowed =
+    !!view.q || !!view.category || !!view.brand || !!view.line || view.filter !== 'all'
 
   // Cost is a manager's column, so it is not offered as a sort to anyone who
   // cannot see it — `readView` refuses the same key from a hand-typed URL.
@@ -324,6 +369,7 @@ export default async function InventoryPage({ searchParams }: Props) {
     { key: 'price', label: 'Price' },
     ...(canSeeCost ? ([{ key: 'cost', label: 'Cost' }] as const) : []),
     { key: 'qty', label: 'Quantity' },
+    { key: 'line', label: 'Product line' },
   ]
 
   const filterOptions: PillOption[] = FILTERS.map((f) => ({
@@ -387,8 +433,8 @@ export default async function InventoryPage({ searchParams }: Props) {
   // Six columns only once there is room for six. Below that the row stacks, so
   // a phone never scrolls sideways to find out how many are left.
   const columns = canSeeCost
-    ? 'xl:grid-cols-[minmax(0,1fr)_7rem_7rem_5.5rem_5.5rem_12.5rem]'
-    : 'xl:grid-cols-[minmax(0,1fr)_7rem_7rem_5.5rem_12.5rem]'
+    ? 'xl:grid-cols-[minmax(0,1fr)_7rem_8rem_7rem_5.5rem_5.5rem_12.5rem]'
+    : 'xl:grid-cols-[minmax(0,1fr)_7rem_8rem_7rem_5.5rem_12.5rem]'
 
   return (
     <div>
@@ -405,6 +451,7 @@ export default async function InventoryPage({ searchParams }: Props) {
               <input type="hidden" name="filter" value={view.filter} />
               <input type="hidden" name="category" value={view.category} />
               <input type="hidden" name="brand" value={view.brand} />
+              <input type="hidden" name="line" value={view.line} />
               <input type="hidden" name="sort" value={view.sort} />
               <input type="hidden" name="dir" value={view.dir} />
               <SearchField
@@ -440,6 +487,7 @@ export default async function InventoryPage({ searchParams }: Props) {
                 <ProductEditor
                   brands={brands ?? []}
                   categories={productCategories ?? []}
+                  lines={lines}
                 />
               </span>
             )}
@@ -468,6 +516,8 @@ export default async function InventoryPage({ searchParams }: Props) {
           view={view}
           categories={categoryOptions}
           brands={brandOptions}
+          lines={lineOptions}
+          noLineCount={noLineCount}
           sorts={sortOptions}
         />
       </div>
@@ -499,7 +549,7 @@ export default async function InventoryPage({ searchParams }: Props) {
           title={view.q ? `Nothing matches “${view.q}”.` : 'Nothing here yet.'}
           description={
             view.q
-              ? 'Names, brands, categories, SKUs and barcodes are all searched.'
+              ? 'Names, brands, lines, categories, SKUs and barcodes are all searched.'
               : narrowed
                 ? 'Nothing on the shelf answers to all of those at once.'
                 : undefined
@@ -508,11 +558,17 @@ export default async function InventoryPage({ searchParams }: Props) {
             narrowed ? (
               // Clears what is hiding rows and keeps the sort, which is not.
               <ButtonLink
-                href={inventoryHref(view, { q: '', category: '', brand: '', filter: 'all' })}
+                href={inventoryHref(view, {
+                  q: '',
+                  category: '',
+                  brand: '',
+                  line: '',
+                  filter: 'all',
+                })}
                 variant="subtle"
                 size="sm"
               >
-                {view.q && view.filter === 'all' && !view.category && !view.brand
+                {view.q && view.filter === 'all' && !view.category && !view.brand && !view.line
                   ? 'Clear the search'
                   : 'Clear the filters'}
               </ButtonLink>
@@ -528,6 +584,9 @@ export default async function InventoryPage({ searchParams }: Props) {
             {/* Brand and category are filters, not sorts — the picker above
                 does the useful version of "group by brand" already. */}
             <span className="label-caps text-[var(--color-muted)]">Brand</span>
+            {/* The line does sort: it is how the brand's own catalogue is
+                arranged, so reading the shelf line by line is a real use. */}
+            <SortHeader label="Line" column="line" view={view} />
             <span className="label-caps text-[var(--color-muted)]">Category</span>
             <span className="text-right">
               <SortHeader label="Price" column="price" view={view} align="right" />
@@ -546,6 +605,7 @@ export default async function InventoryPage({ searchParams }: Props) {
             {rows.map((p) => {
               const brand = nameOf(p.brands)
               const category = nameOf(p.product_categories)
+              const line = p.product_line
               const onHand = Number(p.stock_qty)
               const external = p.external_url !== null
               // Same predicate as the filter and its count, so a row that the
@@ -567,7 +627,10 @@ export default async function InventoryPage({ searchParams }: Props) {
                         <p className="truncate text-xs text-[var(--color-muted)]">
                           {/* The brand has a column of its own once the row is
                               wide enough; until then it rides with the SKU. */}
-                          <span className="xl:hidden">{brand ? `${brand} · ` : ''}</span>
+                          <span className="xl:hidden">
+                            {brand ? `${brand} · ` : ''}
+                            {line ? `${line} · ` : ''}
+                          </span>
                           {p.sku}
                         </p>
                         <span className="mt-1.5 flex flex-wrap gap-1.5">
@@ -587,6 +650,9 @@ export default async function InventoryPage({ searchParams }: Props) {
 
                     <p className="hidden truncate text-sm text-[var(--color-muted)] xl:block">
                       {brand ?? '—'}
+                    </p>
+                    <p className="hidden truncate text-xs text-[var(--color-muted)] xl:block">
+                      {line ?? '—'}
                     </p>
                     <p className="hidden truncate text-sm text-[var(--color-muted)] xl:block">
                       {category ?? '—'}
@@ -666,9 +732,11 @@ export default async function InventoryPage({ searchParams }: Props) {
                           price_cents: p.price_cents,
                           cost_cents: p.cost_cents,
                           external_url: p.external_url,
+                          product_line: p.product_line,
                           image_url: p.image_url,
                           gallery: Array.isArray(p.gallery) ? (p.gallery as string[]) : [],
                         }}
+                        lines={lines}
                       />
                     </div>
                     <div className="mt-2">

@@ -703,6 +703,11 @@ export type Product = {
   slug: string
   category_id: number | null
   brand_id: number | null
+  /**
+   * The brand's product line (Pro Youth, Acne Remedies, ...). Free text,
+   * trimmed, 1 to 60 characters, null when not set. Added in 096.
+   */
+  product_line: string | null
   description: string | null
   ingredients: string | null
   how_to_use: string | null

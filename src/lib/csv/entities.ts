@@ -503,7 +503,17 @@ const products: CsvEntity = {
       type: 'text',
       description: 'Must already exist. An unknown brand rejects the row rather than creating one from a typo.',
       example: 'Rhonda Allison',
-      aliases: ['manufacturer', 'maker', 'vendor', 'supplier', 'line'],
+      aliases: ['manufacturer', 'maker', 'vendor', 'supplier'],
+    },
+    {
+      key: 'product_line',
+      label: 'Product Line',
+      type: 'text',
+      maxLength: 60,
+      description:
+        'Optional. The brand’s line, typed as it should read on the Inventory screen. Free text, so a new line needs nothing created first.',
+      example: 'Pro Youth',
+      aliases: ['line', 'collection', 'range', 'series'],
     },
     {
       key: 'category',
