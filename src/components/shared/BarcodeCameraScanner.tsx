@@ -15,11 +15,14 @@ import { normalizeBarcode, isValidGtin } from '@/types/barcode'
  * hand: counting stock on the shelf, or checking a bottle in the treatment
  * room.
  *
- * No library. The browser's own `BarcodeDetector` does this natively in Chrome
- * and Edge on desktop and Android, which covers the phone in a pocket. Safari
- * and Firefox have not shipped it, and rather than pull in a WASM decoder to
- * paper over that, those browsers get an honest message and a field to type the
- * number into — the same number, reaching the same lookup.
+ * The browser's own `BarcodeDetector` is used where it exists (Chrome and Edge
+ * on desktop and Android). Safari, including every browser on an iPhone, and
+ * Firefox have not shipped it, and the studio's phones are iPhones. There the
+ * same API comes from `barcode-detector`, a drop-in built on the ZXing decoder
+ * compiled to WebAssembly. It is loaded only when needed, and its .wasm is
+ * served from this site (public/zxing) rather than the library's default CDN,
+ * so the content security policy needs only 'wasm-unsafe-eval', not a new
+ * host. Bump the file name with the zxing-wasm version when upgrading.
  */
 
 interface DetectedBarcode {
@@ -45,6 +48,21 @@ const FRAME_INTERVAL_MS = 250
 /** How long the same code is ignored after it reads. */
 const REPEAT_GUARD_MS = 2500
 
+const ZXING_WASM_URL = '/zxing/zxing_reader-3.1.6.wasm'
+
+/** The library's BarcodeDetector, with its decoder pointed at our own copy. */
+async function fallbackConstructor(): Promise<BarcodeDetectorConstructor> {
+  const lib = await import('barcode-detector/ponyfill')
+  await lib.prepareZXingModule({
+    overrides: {
+      locateFile: (path: string, prefix: string) =>
+        path.endsWith('.wasm') ? ZXING_WASM_URL : prefix + path,
+    },
+    fireImmediately: true,
+  })
+  return lib.BarcodeDetector as unknown as BarcodeDetectorConstructor
+}
+
 function detectorConstructor(): BarcodeDetectorConstructor | null {
   if (typeof window === 'undefined') return null
   const ctor = (window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor })
@@ -68,7 +86,9 @@ export function BarcodeCameraScanner({
   // markup that renders before hydration is the one that needs no camera.
   const supported = React.useSyncExternalStore(
     () => () => {},
-    () => detectorConstructor() !== null && Boolean(navigator.mediaDevices?.getUserMedia),
+    // Any browser with a camera API can read now: natively, or through the
+    // WebAssembly fallback loaded in the effect below.
+    () => Boolean(navigator.mediaDevices?.getUserMedia),
     () => false
   )
   const [error, setError] = React.useState<string | null>(null)
@@ -89,8 +109,7 @@ export function BarcodeCameraScanner({
   }, [onClose])
 
   React.useEffect(() => {
-    const Ctor = detectorConstructor()
-    if (!Ctor || !navigator.mediaDevices?.getUserMedia) return
+    if (!navigator.mediaDevices?.getUserMedia) return
 
     let stream: MediaStream | null = null
     let timer: number | null = null
@@ -111,6 +130,16 @@ export function BarcodeCameraScanner({
         video.srcObject = stream
         await video.play()
 
+        let Ctor = detectorConstructor()
+        if (!Ctor) {
+          try {
+            Ctor = await fallbackConstructor()
+          } catch {
+            setError('The barcode reader could not load. Type the number below instead.')
+            return
+          }
+        }
+        if (stopped) return
         const detector = new Ctor({ formats: FORMATS })
 
         // The same bottle stays in frame for a second or two after it reads.
@@ -197,9 +226,8 @@ export function BarcodeCameraScanner({
 
         {!supported ? (
           <p className="mt-4 border-l-2 border-[var(--color-accent)] bg-[var(--color-clay-soft)] p-3 text-sm text-[var(--color-muted)] dark:bg-[var(--color-background)]">
-            This browser cannot read barcodes from the camera — Safari and Firefox have not
-            added it yet. A handheld scanner works everywhere, and the number underneath the
-            bars can be typed in below.
+            This browser has no camera access here. A handheld scanner works everywhere, and
+            the number underneath the bars can be typed in below.
           </p>
         ) : (
           <>

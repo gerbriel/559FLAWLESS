@@ -70,7 +70,7 @@ const nextConfig: NextConfig = {
     // edit, made once, in the open — not a side effect of pasting a snippet.
     const csp = [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://connect.facebook.net https://analytics.tiktok.com",
+      "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.googletagmanager.com https://connect.facebook.net https://analytics.tiktok.com",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https://*.supabase.co https://cdn.shopify.com https://ramarketplace.com https://www.googletagmanager.com https://*.google-analytics.com https://www.facebook.com",
       "font-src 'self' data:",
