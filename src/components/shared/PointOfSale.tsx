@@ -6,6 +6,7 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { toast } from 'sonner'
 import {
+  Camera,
   Search,
   Plus,
   Minus,
@@ -1569,18 +1570,6 @@ export function PointOfSale({
           onOpenCamera={() => setCamera(true)}
         />
 
-        {camera && (
-          <BarcodeCameraScanner
-            title="Scan to add"
-            onClose={() => setCamera(false)}
-            onDetect={(code) => {
-              // Stay open: at a counter you are usually ringing up more than one.
-              void handleScan(code)
-              return false
-            }}
-          />
-        )}
-
         <label className="relative block">
           <span className="sr-only">Search products</span>
           <Search
@@ -1780,7 +1769,37 @@ export function PointOfSale({
 
       <aside className="lg:sticky lg:top-24 lg:self-start">
         <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
-          <h2 className="label-caps text-[var(--color-muted)]">This sale</h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="label-caps text-[var(--color-muted)]">This sale</h2>
+            {/* Scan from wherever you are: a bottle is added to the running
+                sale whichever tab is open. Not with a package on the counter
+                or a receipt on screen, the same rule as the handheld scanner. */}
+            {!receipt && !awaiting && !sellingPackage && (
+              <button
+                type="button"
+                data-ui="button"
+                onClick={() => setCamera(true)}
+                className="label-caps flex min-h-9 items-center gap-1.5 rounded-full border border-[var(--color-border)] px-3 text-[var(--color-foreground)] hover:border-[var(--color-accent)]"
+              >
+                <Camera className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
+                Scan
+              </button>
+            )}
+          </div>
+
+          {/* A fixed overlay, so where it mounts does not matter for layout;
+              it mounts here so the Scan button works from every tab. */}
+          {camera && (
+            <BarcodeCameraScanner
+              title="Scan to add"
+              onClose={() => setCamera(false)}
+              onDetect={(code) => {
+                // Stay open: at a counter you are usually ringing up more than one.
+                void handleScan(code)
+                return false
+              }}
+            />
+          )}
 
           {sellingPackage ? (
             chosenPackage === null ? (

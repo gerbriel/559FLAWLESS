@@ -162,7 +162,7 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
     supabase
       .from('orders')
       .select(
-        'id, order_number, status, channel, payment_method, fulfillment, total_cents, created_at, paid_at, guest_name, guest_email, client_id, appointment_id, stripe_payment_intent_id, profiles!orders_client_id_fkey(first_name, last_name), order_items(id, name_snapshot, qty, kind, unit_price_cents)'
+        'id, order_number, status, channel, payment_method, fulfillment, total_cents, discount_cents, discount_source, deal_discount_cents, promo_code, created_at, paid_at, guest_name, guest_email, client_id, appointment_id, stripe_payment_intent_id, profiles!orders_client_id_fkey(first_name, last_name), order_items(id, name_snapshot, qty, kind, unit_price_cents)'
       )
       .neq('status', 'cart')
       .order('created_at', { ascending: false })
@@ -464,6 +464,10 @@ interface SaleOrder {
   fulfillment: FulfillmentMethod
   openCents: number
   toShip: boolean
+  discount_cents: number
+  discount_source: string | null
+  deal_discount_cents: number
+  promo_code: string | null
 }
 
 interface Sale {
@@ -557,6 +561,33 @@ function SaleRow({ sale: s, itemizeOptions }: { sale: Sale; itemizeOptions: Item
             </div>
           ))}
         </dl>
+
+        {/* What came off, so a member perk or a deal can be checked after the
+            sale. The deal's own cut is deal_discount_cents (068/086); anything
+            above it on the same order is a manager's manual discount. */}
+        {s.orders.map((o) => {
+          const deal = o.discount_source ? o.deal_discount_cents || o.discount_cents : 0
+          const manual = Math.max(o.discount_cents - deal, 0)
+          if (deal <= 0 && manual <= 0) return null
+          const dealLabel =
+            o.discount_source === 'membership'
+              ? 'Member perk'
+              : o.discount_source === 'multibuy'
+                ? 'Multibuy deal'
+                : o.discount_source === 'coupon'
+                  ? `Promo code${o.promo_code ? ` ${o.promo_code}` : ''}`
+                  : 'Deal'
+          return (
+            <p key={`d${o.id}`} className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-[var(--color-muted)]">
+              {deal > 0 && (
+                <span className="text-emerald-800 dark:text-emerald-400">
+                  {dealLabel} &minus;{formatMoney(deal)}
+                </span>
+              )}
+              {manual > 0 && <span>Discount &minus;{formatMoney(manual)}</span>}
+            </p>
+          )
+        })}
 
         {s.paidWith.length > 0 && (
           <p className="mt-1.5 text-xs text-[var(--color-muted)]">Paid by {s.paidWith.join(', ')}</p>
