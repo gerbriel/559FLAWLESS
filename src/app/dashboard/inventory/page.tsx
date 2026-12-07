@@ -59,6 +59,8 @@ interface Props {
     line?: string
     sort?: string
     dir?: string
+    /** `1` opens the new product form (the sidebar's New product link). */
+    new?: string
   }>
 }
 
@@ -467,18 +469,18 @@ export default async function InventoryPage({ searchParams }: Props) {
                 }))}
               />
             )}
+            {/* New product lives in the sidebar now (Inventory, New product),
+                which lands here with ?new=1; the form opens in this spot. Keyed
+                so following the link while already on the page opens it too. */}
             {canCreate && (
-              // ProductEditor owns its own trigger; without a product it is the
-              // "New product" button. Restyling it from here to read as the
-              // primary action beats forking the editor over a colour — the
-              // same arrangement the services page uses.
-              <span className="[&>button]:border-transparent [&>button]:bg-[var(--color-foreground)] [&>button]:text-[var(--color-background)] [&>button:hover]:border-transparent [&>button:hover]:bg-[var(--color-clay-deep)]">
-                <ProductEditor
-                  brands={brands ?? []}
-                  categories={productCategories ?? []}
-                  lines={lines}
-                />
-              </span>
+              <ProductEditor
+                key={params.new === '1' ? 'new-open' : 'new-idle'}
+                brands={brands ?? []}
+                categories={productCategories ?? []}
+                lines={lines}
+                startOpen={params.new === '1'}
+                hideTrigger
+              />
             )}
           </>
         }

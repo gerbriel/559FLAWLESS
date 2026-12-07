@@ -126,6 +126,8 @@ export function ProductEditor({
   brands,
   categories,
   lines,
+  startOpen = false,
+  hideTrigger = false,
 }: {
   product?: EditableProduct
   brands?: ProductRefOption[]
@@ -133,11 +135,21 @@ export function ProductEditor({
   /** The product lines already in use, offered as suggestions so the same line
    *  is not spelled three ways. Typing a new one is still allowed. */
   lines?: string[]
+  /** New product only: open the form straight away (the sidebar's New product
+   *  link lands on Inventory with ?new=1) and draw no button of its own. */
+  startOpen?: boolean
+  hideTrigger?: boolean
 }) {
   return product ? (
     <EditProduct product={product} lines={lines ?? []} />
   ) : (
-    <NewProduct brands={brands ?? []} categories={categories ?? []} lines={lines ?? []} />
+    <NewProduct
+      brands={brands ?? []}
+      categories={categories ?? []}
+      lines={lines ?? []}
+      startOpen={startOpen}
+      hideTrigger={hideTrigger}
+    />
   )
 }
 
@@ -195,13 +207,23 @@ function NewProduct({
   brands,
   categories,
   lines,
+  startOpen,
+  hideTrigger,
 }: {
   brands: ProductRefOption[]
   categories: ProductRefOption[]
   lines: string[]
+  startOpen: boolean
+  hideTrigger: boolean
 }) {
   const router = useRouter()
-  const [open, setOpen] = useState(false)
+  const [open, setOpenRaw] = useState(startOpen)
+  // Opened from the sidebar link: closing also drops ?new=1, so a refresh
+  // does not reopen the form.
+  const setOpen = (next: boolean) => {
+    setOpenRaw(next)
+    if (!next && startOpen) router.replace('/dashboard/inventory', { scroll: false })
+  }
   const [busy, setBusy] = useState(false)
 
   const [name, setName] = useState('')
@@ -417,6 +439,7 @@ function NewProduct({
   }
 
   if (!open) {
+    if (hideTrigger) return null
     return (
       <Button variant="subtle" size="sm" onClick={() => setOpen(true)}>
         <Plus className="h-4 w-4" strokeWidth={1.75} />

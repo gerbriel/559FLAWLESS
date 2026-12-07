@@ -9,7 +9,6 @@ import {
   CameraOff,
   Check,
   PackagePlus,
-  ScanLine,
   Search,
   Trash2,
   Truck,
@@ -32,7 +31,6 @@ import {
 } from '@/types/barcode'
 import {
   bumpLine,
-  isScanPurpose,
   parseStoredSession,
   planSave,
   PURPOSE_STORAGE_KEY,
@@ -91,13 +89,13 @@ const NOTICE_MS = 3500
 
 const PURPOSE_COPY: Record<ScanPurpose, { title: string; choice: string; detail: string }> = {
   count: {
-    title: 'Stock count',
-    choice: 'Stock count (set shelf to what I scan)',
+    title: 'Recount inventory',
+    choice: 'Recount inventory (set shelf to what I scan)',
     detail: 'Scan every bottle on the shelf. Each product is set to the number you scanned.',
   },
   delivery: {
-    title: 'Delivery',
-    choice: 'Delivery (add what I scan)',
+    title: 'Receive shipment',
+    choice: 'Receive shipment (add what I scan)',
     detail: 'Scan each bottle out of the box. What you scan is added to what is already on the shelf.',
   },
 }
@@ -487,13 +485,6 @@ export function ScanCountSession({
 
   // ── Opening, resuming, closing ──────────────────────────────
 
-  function openChooser() {
-    const remembered = storageGet(PURPOSE_STORAGE_KEY)
-    if (isScanPurpose(remembered)) setPurpose(remembered)
-    setConfirmDiscard(false)
-    setPhase('choose')
-  }
-
   function start(which: ScanPurpose) {
     ensureAudio()
     storageSet(PURPOSE_STORAGE_KEY, which)
@@ -755,24 +746,26 @@ export function ScanCountSession({
   // ── Render ──────────────────────────────────────────────────
 
   const totals = tallyTotals(lines)
-  const anySaved = saved.count ?? saved.delivery
   const copy = PURPOSE_COPY[purpose]
 
+  // Two jobs, two buttons: a recount sets the shelf to what is scanned, a
+  // shipment adds to it. Each goes straight in, and picks up its own
+  // unfinished tally if there is one.
   const launcher = (
     <div className="flex flex-wrap items-center gap-2.5">
-      {anySaved && (
-        <Button
-          type="button"
-          variant="subtle"
-          onClick={() => start((saved.count ? 'count' : 'delivery') as ScanPurpose)}
-        >
-          Resume {PURPOSE_COPY[saved.count ? 'count' : 'delivery'].title.toLowerCase()} (
-          {tallyTotals(anySaved.lines).units})
-        </Button>
-      )}
-      <Button type="button" variant="accent" onClick={openChooser}>
-        <ScanLine className="h-4 w-4" strokeWidth={1.75} aria-hidden />
-        Scan to count
+      <Button type="button" variant="accent" onClick={() => start('count')}>
+        <ClipboardList className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+        {PURPOSE_COPY.count.title}
+        {saved.count && (
+          <span className="tabular-nums"> ({tallyTotals(saved.count.lines).units} in progress)</span>
+        )}
+      </Button>
+      <Button type="button" variant="subtle" onClick={() => start('delivery')}>
+        <Truck className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+        {PURPOSE_COPY.delivery.title}
+        {saved.delivery && (
+          <span className="tabular-nums"> ({tallyTotals(saved.delivery.lines).units} in progress)</span>
+        )}
       </Button>
     </div>
   )

@@ -239,7 +239,22 @@ const TREE: NavEntry[] = [
   },
   // Inventory stands on its own: counting the shelf and the back bar is a daily
   // job of its own, not a corner of editing what the studio sells.
-  { href: '/dashboard/inventory', label: 'Inventory', icon: Package, visible: () => true },
+  {
+    id: 'inventory',
+    label: 'Inventory',
+    icon: Package,
+    href: '/dashboard/inventory',
+    visible: () => true,
+    children: [
+      {
+        // Opens the new product form on the Inventory page. Manager and up:
+        // products' insert policy is is_manager() (021).
+        href: '/dashboard/inventory?new=1',
+        label: 'New product',
+        visible: (r) => isManager(r),
+      },
+    ],
+  },
   {
     id: 'insights',
     label: 'Insights',
