@@ -1,4 +1,5 @@
 'use client'
+import { QtyWheel } from '@/components/ui/qty-wheel'
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
@@ -762,11 +763,45 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
   const [gallery, setGallery] = useState<string[]>(product.gallery ?? [])
   const [productLine, setProductLine] = useState(product.product_line ?? '')
 
-  async function applyStock(e: React.FormEvent) {
-    e.preventDefault()
-    const delta = Number(change)
-    if (!Number.isFinite(delta) || delta === 0) {
-      toast.error('Enter a non-zero amount.')
+  const onHand = Math.round(Number(product.stock_qty))
+  const pendingDelta = Number.isFinite(Number(change)) ? Number(change) : 0
+  /** The wheel shows the count the shelf will have; the box shows the change. */
+  const wheelMax = Math.max(99, onHand + 60)
+  const [reasonTouched, setReasonTouched] = useState(false)
+
+  function setCountTo(next: number) {
+    const delta = next - onHand
+    setChange(delta === 0 ? '' : String(delta))
+    // Until someone picks a reason, a wheel turned down is a count being put
+    // right and a wheel turned up is stock arriving.
+    if (!reasonTouched) setReason(delta < 0 ? 'count_correction' : 'received')
+  }
+
+  const settingsDirty =
+    retail !== product.is_retail ||
+    backBar !== product.is_professional ||
+    Number(threshold) !== Number(product.low_stock_threshold) ||
+    toCents(price) !== product.price_cents ||
+    toCents(cost) !== product.cost_cents ||
+    (imageUrl ?? null) !== (product.image_url ?? null) ||
+    JSON.stringify(gallery) !== JSON.stringify(product.gallery ?? []) ||
+    productLine.trim() !== (product.product_line ?? '')
+
+  /**
+   * One save for the whole panel. Apply and Save settings both land here: a
+   * pending stock change goes through adjust_stock (so it is logged), and any
+   * edited setting is written in the same press. Everything is checked before
+   * anything is written.
+   */
+  async function saveAll(e?: React.FormEvent) {
+    e?.preventDefault()
+    const delta = change.trim() === '' ? 0 : Number(change)
+    if (!Number.isFinite(delta)) {
+      toast.error('That change is not a number.')
+      return
+    }
+    if (delta === 0 && !settingsDirty) {
+      toast.error('Nothing has changed yet.')
       return
     }
     if (product.stock_qty + delta < 0) {
@@ -774,56 +809,41 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
       return
     }
 
-    setBusy(true)
-    const { error } = await createClient().rpc('adjust_stock', {
-      p_product_id: product.id,
-      p_change: delta,
-      p_reason: reason,
-      p_note: note.trim() || null,
-    })
-    setBusy(false)
-
-    if (error) {
-      toast.error(error.message || 'Could not adjust stock.')
-      return
-    }
-
-    toast.success(`${product.name} is now ${product.stock_qty + delta} ${product.unit}.`)
-    setChange('')
-    setNote('')
-    router.refresh()
-  }
-
-  async function saveSettings() {
-    const t = Number(threshold)
-    if (!Number.isFinite(t) || t < 0) {
-      toast.error('The low-stock level must be zero or more.')
-      return
-    }
-    if (!retail && !backBar) {
-      toast.error('Mark it retail, back bar, or both — otherwise it has nowhere to live.')
-      return
-    }
-
-    const priceCents = toCents(price)
-    const costCents = toCents(cost)
-    if (priceCents === null) {
-      toast.error('That price is not a number.')
-      return
-    }
-    if (costCents === null) {
-      toast.error('That cost is not a number.')
-      return
-    }
-    if (retail && priceCents === 0) {
-      toast.error('A retail product needs a price before it can be sold.')
-      return
-    }
-
-    setBusy(true)
-    const { error } = await createClient()
-      .from('products')
-      .update({
+    let settings: {
+      is_retail: boolean
+      is_professional: boolean
+      low_stock_threshold: number
+      price_cents: number
+      cost_cents: number
+      image_url: string | null
+      gallery: string[]
+      product_line: string | null
+    } | null = null
+    if (settingsDirty) {
+      const t = Number(threshold)
+      if (!Number.isFinite(t) || t < 0) {
+        toast.error('The low-stock level must be zero or more.')
+        return
+      }
+      if (!retail && !backBar) {
+        toast.error('Mark it retail, back bar, or both. Otherwise it has nowhere to live.')
+        return
+      }
+      const priceCents = toCents(price)
+      const costCents = toCents(cost)
+      if (priceCents === null) {
+        toast.error('That price is not a number.')
+        return
+      }
+      if (costCents === null) {
+        toast.error('That cost is not a number.')
+        return
+      }
+      if (retail && priceCents === 0) {
+        toast.error('A retail product needs a price before it can be sold.')
+        return
+      }
+      settings = {
         is_retail: retail,
         is_professional: backBar,
         low_stock_threshold: t,
@@ -832,16 +852,48 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
         image_url: imageUrl,
         gallery,
         product_line: productLine.trim().slice(0, LINE_MAX) || null,
-      })
-      .eq('id', product.id)
-    setBusy(false)
-
-    if (error) {
-      toast.error('Could not save those settings.')
-      return
+      }
     }
 
-    toast.success('Saved.')
+    setBusy(true)
+    const supabase = createClient()
+    const done: string[] = []
+
+    if (delta !== 0) {
+      const { error } = await supabase.rpc('adjust_stock', {
+        p_product_id: product.id,
+        p_change: delta,
+        p_reason: reason,
+        p_note: note.trim() || null,
+      })
+      if (error) {
+        setBusy(false)
+        toast.error(error.message || 'Could not adjust stock.')
+        return
+      }
+      done.push(`${product.name} is now ${product.stock_qty + delta} ${product.unit}.`)
+      setChange('')
+      setNote('')
+      setReasonTouched(false)
+    }
+
+    if (settings) {
+      const { error } = await supabase.from('products').update(settings).eq('id', product.id)
+      if (error) {
+        setBusy(false)
+        toast.error(
+          delta !== 0
+            ? 'The count was saved, but the other settings could not be.'
+            : 'Could not save those settings.'
+        )
+        router.refresh()
+        return
+      }
+      done.push(delta !== 0 ? 'Settings saved too.' : 'Saved.')
+    }
+
+    setBusy(false)
+    toast.success(done.join(' '))
     router.refresh()
   }
 
@@ -945,8 +997,32 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
         <X className="h-4 w-4" strokeWidth={1.5} />
       </button>
 
-      <form onSubmit={applyStock} className="space-y-3">
+      <form onSubmit={saveAll} className="space-y-3">
         <p className="label-caps text-[var(--color-muted)]">Adjust stock</p>
+
+        {/* Turn the wheel to the count on the shelf; the box beside it shows
+            the same thing as a change and can still be typed into. */}
+        <div className="flex items-center gap-4">
+          <QtyWheel
+            label={`New count for ${product.name}`}
+            value={Math.max(onHand + pendingDelta, 0)}
+            min={0}
+            max={wheelMax}
+            onChange={setCountTo}
+          />
+          <p className="text-sm text-[var(--color-muted)]">
+            <span className="block text-[var(--color-foreground)]">
+              Count: <span className="tabular-nums">{Math.max(onHand + pendingDelta, 0)}</span> {product.unit}
+            </span>
+            Turn the wheel to what is on the shelf.
+            {pendingDelta !== 0 && (
+              <span className="block tabular-nums">
+                {pendingDelta > 0 ? '+' : ''}
+                {pendingDelta} from {onHand}
+              </span>
+            )}
+          </p>
+        </div>
 
         <Field
           label="Change"
@@ -957,7 +1033,6 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
             id={`change_${product.id}`}
             type="number"
             step="any"
-            required
             value={change}
             onChange={(e) => setChange(e.target.value)}
             placeholder="+6"
@@ -968,7 +1043,10 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
           <Select
             id={`reason_${product.id}`}
             value={reason}
-            onChange={(e) => setReason(e.target.value as StockReason)}
+            onChange={(e) => {
+              setReasonTouched(true)
+              setReason(e.target.value as StockReason)
+            }}
           >
             {REASONS.map((r) => (
               <option key={r.value} value={r.value}>
@@ -990,6 +1068,9 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
         <Button type="submit" size="sm" disabled={busy}>
           {busy ? 'Saving…' : 'Apply'}
         </Button>
+        <p className="text-xs text-[var(--color-muted)]">
+          Apply saves the count and anything changed below.
+        </p>
       </form>
 
       <div className="space-y-3 border-t border-[var(--color-border)] pt-5">
@@ -1121,7 +1202,7 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="subtle" onClick={saveSettings} disabled={busy}>
+          <Button type="button" size="sm" variant="subtle" onClick={() => saveAll()} disabled={busy}>
             Save settings
           </Button>
 
