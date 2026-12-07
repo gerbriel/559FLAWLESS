@@ -27,6 +27,7 @@ import { BarcodeField } from '@/components/shared/BarcodeField'
 import { BarcodeInventoryScan } from '@/components/shared/BarcodeInventoryScan'
 import { ScanCountSession } from '@/components/shared/ScanCountSession'
 import { studioTimeZone } from '@/lib/csv/export'
+import { searchScore } from '@/lib/fuzzy-search'
 import { InventoryFilterPills, InventoryScope, InventorySearch, StockStepper } from '@/components/shared/InventoryControls'
 import {
   inventoryHref,
@@ -236,19 +237,19 @@ export default async function InventoryPage({ searchParams }: Props) {
   const lineMatches = (line: string | null) =>
     view.line === '' || (view.line === NO_LINE ? line === null : line === view.line)
 
-  const term = view.q.toLowerCase()
-  const matchesSearch = (p: ProductRow) => {
-    if (!term) return true
-    const fields = [
+  // Forgiving on purpose (src/lib/fuzzy-search.ts): punctuation and spacing are
+  // ignored and a long word may be a letter or two wrong, so "3n1", "eye zyme"
+  // and "pumkin" all find their bottle. 2 is an exact match, 1 a loose one.
+  const searchRank = (p: ProductRow) =>
+    searchScore(view.q, [
       p.name,
       p.sku,
-      p.barcode ?? '',
-      nameOf(p.brands) ?? '',
-      nameOf(p.product_categories) ?? '',
-      p.product_line ?? '',
-    ]
-    return fields.some((field) => field.toLowerCase().includes(term))
-  }
+      p.barcode,
+      nameOf(p.brands),
+      nameOf(p.product_categories),
+      p.product_line,
+    ])
+  const matchesSearch = (p: ProductRow) => !view.q || searchRank(p) > 0
 
   /**
    * Low, as the database defines it.
@@ -289,6 +290,9 @@ export default async function InventoryPage({ searchParams }: Props) {
     .filter((p) => (view.filter === 'low' ? isLow(p) : true))
     .filter((p) => lineMatches(p.product_line))
     .filter(matchesSearch)
+    // While searching, exact matches lead and the loose ones follow; within
+    // each group the chosen sort stands (Array.sort is stable).
+    .sort((x, y) => (view.q ? searchRank(y) - searchRank(x) : 0))
 
   /**
    * The counts on the controls, each scoped by the OTHER controls.
