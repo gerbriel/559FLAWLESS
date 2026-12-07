@@ -522,7 +522,7 @@ export default async function ClientsPage({ searchParams }: Props) {
                 return (
                   <li
                     key={c.id}
-                    className={`relative grid items-center gap-x-6 gap-y-2 px-5 py-4 transition-colors hover:bg-[var(--color-linen)] dark:hover:bg-[var(--color-background)] ${COLUMNS}`}
+                    className={`relative grid cursor-pointer items-center gap-x-6 gap-y-2 px-5 py-4 transition-colors hover:bg-[var(--color-linen)] dark:hover:bg-[var(--color-background)] ${COLUMNS}`}
                   >
                     {/* The name is the link to the record. It used to be the
                         whole row, which cannot hold the quick action beside it
@@ -534,7 +534,7 @@ export default async function ClientsPage({ searchParams }: Props) {
                         row stacks, so it rides along beside the name instead of
                         claiming a line of its own. */}
                     {booksForOthers ? (
-                      <div className="absolute left-5 top-4 sm:static">
+                      <div className="absolute left-5 top-4 z-10 sm:relative sm:left-auto sm:top-auto">
                         <SelectRow id={c.id} label={label} />
                       </div>
                     ) : (
@@ -548,9 +548,15 @@ export default async function ClientsPage({ searchParams }: Props) {
                     >
                       <Avatar name={label} />
                       <div className="min-w-0">
+                        {/* The name is still the one link to the record, but its
+                            click area is stretched over the whole row (the
+                            ::after covers the <li>, which is `relative`). The
+                            checkbox, email, phone and action buttons sit above
+                            it with z-10, so each still does its own job, and
+                            there is no link nested inside a link. */}
                         <Link
                           href={`/dashboard/clients/${c.id}`}
-                          className="block truncate transition-colors hover:text-[var(--color-accent)]"
+                          className="block truncate transition-colors after:absolute after:inset-0 after:content-[''] hover:text-[var(--color-accent)]"
                         >
                           {label}
                         </Link>
@@ -618,7 +624,7 @@ export default async function ClientsPage({ searchParams }: Props) {
                       {c.email ? (
                         <a
                           href={`mailto:${c.email}`}
-                          className="block truncate transition-colors hover:text-[var(--color-foreground)]"
+                          className="relative z-10 inline-block max-w-full truncate align-bottom transition-colors hover:text-[var(--color-foreground)]"
                         >
                           {c.email}
                         </a>
@@ -636,7 +642,7 @@ export default async function ClientsPage({ searchParams }: Props) {
                       {c.phone ? (
                         <a
                           href={`tel:${c.phone}`}
-                          className="transition-colors hover:text-[var(--color-foreground)]"
+                          className="relative z-10 transition-colors hover:text-[var(--color-foreground)]"
                         >
                           {c.phone}
                         </a>
@@ -659,7 +665,7 @@ export default async function ClientsPage({ searchParams }: Props) {
                         front-desk-only — a provider gets the way into the
                         record instead, which is the thing this list is for
                         when you cannot book. */}
-                    <div className="absolute right-4 top-4 sm:static sm:justify-self-end">
+                    <div className="absolute right-4 top-4 z-10 sm:relative sm:right-auto sm:top-auto sm:justify-self-end">
                       {booksForOthers ? (
                         <Link
                           href={`/dashboard/appointments/book-for-client?client=${c.id}`}
