@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -108,6 +108,70 @@ interface OpenBalance {
 
 const STUDIO_TZ = 'America/Los_Angeles'
 
+/**
+ * An unfinished sale, kept in this browser so a refresh (or a phone that
+ * reloads the tab) does not empty the counter. Ids and quantities only: names
+ * and prices are read again from the catalogue the page loaded, so a restored
+ * sale can never carry a stale price. Dropped after twelve hours, and removed
+ * the moment the sale is taken or cleared.
+ */
+interface TillDraft {
+  at: number
+  lines: { id: number; qty: number }[]
+  services: number[]
+  customDesc: string
+  customAmount: string
+  customTaxable: boolean
+  customerId: string
+  walkIn: string
+  method: string
+  notes: string
+  discount: string
+  mode: string
+}
+const DRAFT_TTL_MS = 12 * 60 * 60 * 1000
+
+function readDraft(key: string): TillDraft | null {
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return null
+    const d = JSON.parse(raw) as TillDraft
+    if (!d || typeof d.at !== 'number' || Date.now() - d.at > DRAFT_TTL_MS) {
+      window.localStorage.removeItem(key)
+      return null
+    }
+    return d
+  } catch {
+    return null
+  }
+}
+
+function writeDraft(key: string, draft: TillDraft | null) {
+  try {
+    if (draft) window.localStorage.setItem(key, JSON.stringify(draft))
+    else window.localStorage.removeItem(key)
+  } catch {
+    // Private mode or a full disk: the till works, it just will not survive a refresh.
+  }
+}
+
+const METHODS = ['phone_link', 'stripe_app', 'cash', 'card', 'apple_pay', 'zelle', 'paypal', 'venmo', 'cashapp', 'other'] as const
+const MODES = ['retail', 'services', 'prepaid', 'custom'] as const
+
+/**
+ * The till. Mounted once for the server render and again, keyed, once the
+ * browser has taken over, so the second mount can start from a saved draft
+ * without the two renders disagreeing.
+ */
+export function PointOfSale(props: Parameters<typeof Till>[0]) {
+  const hydrated = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  )
+  return <Till key={hydrated ? 'client' : 'server'} {...props} restoreDraft={hydrated} />
+}
+
 interface Line {
   product: SellableProduct
   qty: number
@@ -179,7 +243,7 @@ interface Cue {
  * into one basket would mean one receipt quietly holding two different sets of
  * rules. Two sales, two receipts, and each is what it says it is.
  */
-export function PointOfSale({
+function Till({
   products,
   customers,
   taxRate,
@@ -189,6 +253,7 @@ export function PointOfSale({
   toRecord = [],
   timeZone = STUDIO_TZ,
   fixedClient,
+  restoreDraft = false,
 }: {
   products: SellableProduct[]
   customers: CustomerOption[]
@@ -216,14 +281,27 @@ export function PointOfSale({
    * reset after one, stays on them.
    */
   fixedClient?: CustomerOption
+  /** Set by the wrapper once the browser has hydrated. */
+  restoreDraft?: boolean
 }) {
   const router = useRouter()
   const [search, setSearch] = useState('')
-  const [lines, setLines] = useState<Line[]>([])
-  const [customerId, setCustomerIdRaw] = useState(fixedClient?.id ?? '')
+  const draftKey = `fl_till_draft:${fixedClient?.id ?? 'sales'}`
+  const [draft] = useState<TillDraft | null>(() => (restoreDraft ? readDraft(draftKey) : null))
+  const [lines, setLines] = useState<Line[]>(() =>
+    (draft?.lines ?? []).flatMap((l) => {
+      const product = products.find((p) => p.id === l.id)
+      const qty = Math.trunc(Number(l.qty))
+      return product && qty > 0 ? [{ product, qty }] : []
+    })
+  )
+  const [customerId, setCustomerIdRaw] = useState(
+    fixedClient?.id ??
+      (draft?.customerId && customers.some((c) => c.id === draft.customerId) ? draft.customerId : '')
+  )
   // A till on a client's record never lets go of that client.
   const setCustomerId = (next: string) => setCustomerIdRaw(fixedClient ? fixedClient.id : next)
-  const [walkIn, setWalkIn] = useState('')
+  const [walkIn, setWalkIn] = useState(draft?.walkIn ?? '')
   const [method, setMethod] = useState<
     | 'phone_link'
     | 'stripe_app'
@@ -235,7 +313,7 @@ export function PointOfSale({
     | 'venmo'
     | 'cashapp'
     | 'other'
-  >('card')
+  >(METHODS.find((m) => m === draft?.method) ?? 'card')
   // A sale rung up to be paid through Stripe (090), waiting for the webhook.
   // The receipt it will become is built now, from the sale's response, and
   // shown once the ticket reads paid.
@@ -255,7 +333,7 @@ export function PointOfSale({
     recordingPick && toRecord.some((r) => r.id === recordingPick.id) ? recordingPick : null
   // The server's price for the sale as it stands, keyed by what was asked.
   const [quote, setQuote] = useState<{ key: string; total: number | null; message: string | null } | null>(null)
-  const [notes, setNotes] = useState('')
+  const [notes, setNotes] = useState(draft?.notes ?? '')
   const [busy, setBusy] = useState(false)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [lastScan, setLastScan] = useState<string | null>(null)
@@ -309,13 +387,15 @@ export function PointOfSale({
   const packageList = packages ?? fetchedPackages ?? []
   // Custom amount first and by default: at this studio the counter usually
   // starts from "that's $X today", not from a bottle being scanned.
-  const [mode, setMode] = useState<'retail' | 'services' | 'prepaid' | 'custom'>('custom')
+  const [mode, setMode] = useState<'retail' | 'services' | 'prepaid' | 'custom'>(
+    MODES.find((m) => m === draft?.mode && m !== 'prepaid') ?? 'custom'
+  )
   // Custom mode: a figure typed in at the counter, itemised later if at all.
-  const [customDesc, setCustomDesc] = useState('')
+  const [customDesc, setCustomDesc] = useState(draft?.customDesc ?? '')
   // The keypad's digits, read as cents: "1250" is $12.50 — the card-terminal
   // way, so nobody ever types a decimal point.
-  const [customAmount, setCustomAmount] = useState('')
-  const [customTaxable, setCustomTaxable] = useState(false)
+  const [customAmount, setCustomAmount] = useState(draft?.customAmount ?? '')
+  const [customTaxable, setCustomTaxable] = useState(draft?.customTaxable ?? false)
   // What the picked client still owes, and which of it this payment settles.
   const [balances, setBalances] = useState<OpenBalance[]>([])
   // The picked client's live membership, for the Services preview. The sale
@@ -501,9 +581,45 @@ export function PointOfSale({
   const owedTotal = balances.reduce((sum, b) => sum + b.owed_cents, 0)
   // Services picked: one line per treatment. The same one twice is refused at
   // the picker, because priceService prices a service id once.
-  const [serviceLines, setServiceLines] = useState<SellableService[]>([])
+  const [serviceLines, setServiceLines] = useState<SellableService[]>(() =>
+    (draft?.services ?? []).flatMap((id) => (services ?? []).filter((x) => x.id === id))
+  )
   // The manager's discount, in dollars as typed. Parsed at use, capped server-side.
-  const [discount, setDiscount] = useState('')
+  const [discount, setDiscount] = useState(draft?.discount ?? '')
+
+  // Keep the unfinished sale through a refresh. An empty counter removes the
+  // draft, which is also what happens after a sale is taken.
+  useEffect(() => {
+    if (!restoreDraft) return
+    const empty =
+      lines.length === 0 &&
+      serviceLines.length === 0 &&
+      !customAmount &&
+      !customDesc &&
+      !walkIn &&
+      !notes &&
+      !discount &&
+      (fixedClient ? true : !customerId)
+    writeDraft(
+      draftKey,
+      empty
+        ? null
+        : {
+            at: Date.now(),
+            lines: lines.map((l) => ({ id: l.product.id, qty: l.qty })),
+            services: serviceLines.map((x) => x.id),
+            customDesc,
+            customAmount,
+            customTaxable,
+            customerId: fixedClient ? '' : customerId,
+            walkIn,
+            method,
+            notes,
+            discount,
+            mode,
+          }
+    )
+  }, [restoreDraft, draftKey, fixedClient, lines, serviceLines, customDesc, customAmount, customTaxable, customerId, walkIn, method, notes, discount, mode])
   const [packageId, setPackageId] = useState<number | null>(null)
 
   // The keypad answers the physical keyboard too — but never while someone is
