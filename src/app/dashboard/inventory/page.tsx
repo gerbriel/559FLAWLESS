@@ -19,7 +19,6 @@ import {
   EmptyState,
   PageHeader,
   Panel,
-  SearchField,
   Thumb,
 } from '@/components/ui/dashboard'
 import type { PillOption } from '@/components/ui/dashboard-client'
@@ -28,7 +27,7 @@ import { BarcodeField } from '@/components/shared/BarcodeField'
 import { BarcodeInventoryScan } from '@/components/shared/BarcodeInventoryScan'
 import { ScanCountSession } from '@/components/shared/ScanCountSession'
 import { studioTimeZone } from '@/lib/csv/export'
-import { InventoryFilterPills, InventoryScope, StockStepper } from '@/components/shared/InventoryControls'
+import { InventoryFilterPills, InventoryScope, InventorySearch, StockStepper } from '@/components/shared/InventoryControls'
 import {
   inventoryHref,
   NO_LINE,
@@ -442,24 +441,10 @@ export default async function InventoryPage({ searchParams }: Props) {
         title="Inventory"
         actions={
           <>
-            {/* A GET form, so the search lands in the URL: it survives a
-                refresh, it can be sent to someone, and it works before React
-                has loaded. */}
-            <form method="get" className="w-full sm:w-80">
-              {/* Everything else about the view rides along as hidden fields, so
-                  searching inside a category stays inside it. */}
-              <input type="hidden" name="filter" value={view.filter} />
-              <input type="hidden" name="category" value={view.category} />
-              <input type="hidden" name="brand" value={view.brand} />
-              <input type="hidden" name="line" value={view.line} />
-              <input type="hidden" name="sort" value={view.sort} />
-              <input type="hidden" name="dir" value={view.dir} />
-              <SearchField
-                label="Search by product name or brand"
-                name="q"
-                defaultValue={view.q}
-              />
-            </form>
+            {/* Live search (InventorySearch). From lg up it sits here in the
+                header; on a phone it is pinned with the filters below, right
+                above the list it filters. */}
+            <InventorySearch view={view} className="hidden w-80 lg:block" />
             {canCount && (
               <ScanCountSession
                 userId={user.id}
@@ -505,7 +490,9 @@ export default async function InventoryPage({ searchParams }: Props) {
           bar (the sticky header is 64px and the section bar 61px, so 125px)
           and scrolls sideways rather than stacking four rows deep. From lg up,
           where that bar does not exist, it is the ordinary wrapping row. */}
-      <div className="sticky top-[125px] z-10 -mx-6 mt-6 flex items-center gap-2 overflow-x-auto border-b border-[var(--color-border)] bg-[var(--color-background)] px-6 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:static lg:mx-0 lg:mt-8 lg:flex-wrap lg:justify-between lg:gap-x-6 lg:gap-y-4 lg:overflow-visible lg:border-0 lg:bg-transparent lg:px-0 lg:py-0">
+      <div className="sticky top-[125px] z-10 -mx-6 mt-6 border-b border-[var(--color-border)] bg-[var(--color-background)] px-6 py-2 lg:static lg:mx-0 lg:mt-8 lg:border-0 lg:bg-transparent lg:px-0 lg:py-0">
+        <InventorySearch view={view} className="mb-2 lg:hidden" />
+        <div className="flex items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:flex-wrap lg:justify-between lg:gap-x-6 lg:gap-y-4 lg:overflow-visible">
         <InventoryFilterPills
           options={filterOptions}
           view={view}
@@ -520,6 +507,7 @@ export default async function InventoryPage({ searchParams }: Props) {
           noLineCount={noLineCount}
           sorts={sortOptions}
         />
+        </div>
       </div>
 
       {/* The scanner is untouched — same props, same behaviour, same two ways
@@ -541,6 +529,10 @@ export default async function InventoryPage({ searchParams }: Props) {
           }))}
         />
       </div>
+
+      {/* Where the live search brings the list to: just under the header, the
+          section bar and the pinned search and filters. */}
+      <div id="stock-list" className="scroll-mt-[240px] lg:scroll-mt-28" />
 
       {rows.length === 0 ? (
         <EmptyState

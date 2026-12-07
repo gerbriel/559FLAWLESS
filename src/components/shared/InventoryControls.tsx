@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import { Search } from 'lucide-react'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -27,6 +28,90 @@ import {
 
 /** How long a burst of taps is given to settle before it is written. */
 const SETTLE_MS = 900
+
+/**
+ * The search box, live. Results follow the typing (a short pause, then the URL
+ * is replaced, so the search still survives a refresh and can be sent to
+ * someone) and the list is brought up under the pinned filters, so on a phone
+ * nobody types blind and then scrolls to find out what matched. Enter still
+ * submits at once. It is a GET form with the rest of the view in hidden fields,
+ * so it also works before React has loaded.
+ */
+export function InventorySearch({ view, className }: { view: InventoryView; className?: string }) {
+  const router = useRouter()
+  const [value, setValue] = React.useState(view.q)
+  // What this box has sent, so a URL catching up with the typing is not
+  // mistaken for someone else changing the search (Clear the filters, Back).
+  const [sent, setSent] = React.useState<string[]>([view.q])
+  const [seen, setSeen] = React.useState(view.q)
+  if (view.q !== seen) {
+    setSeen(view.q)
+    if (!sent.includes(view.q)) setValue(view.q)
+  }
+  const timer = React.useRef<number | null>(null)
+  React.useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current)
+    },
+    []
+  )
+
+  function go(next: string) {
+    const q = next.trim()
+    setSent((cur) => [...cur.slice(-20), q])
+    router.replace(inventoryHref(view, { q }), { scroll: false })
+    // Bring the list up to just under the pinned bars, but only when it is
+    // further down than that: no jumping about while the results are in view.
+    const list = document.getElementById('stock-list')
+    if (list && list.getBoundingClientRect().top > window.innerHeight * 0.45) {
+      list.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }
+  }
+
+  return (
+    <form
+      method="get"
+      action="/dashboard/inventory"
+      className={className}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (timer.current !== null) window.clearTimeout(timer.current)
+        go(value)
+      }}
+    >
+      <input type="hidden" name="filter" value={view.filter} />
+      <input type="hidden" name="category" value={view.category} />
+      <input type="hidden" name="brand" value={view.brand} />
+      <input type="hidden" name="line" value={view.line} />
+      <input type="hidden" name="sort" value={view.sort} />
+      <input type="hidden" name="dir" value={view.dir} />
+      <label className="relative block">
+        <span className="sr-only">Search by product name or brand</span>
+        <Search
+          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-muted)]"
+          strokeWidth={1.5}
+          aria-hidden
+        />
+        <input
+          type="search"
+          name="q"
+          data-ui="input"
+          autoComplete="off"
+          enterKeyHint="search"
+          placeholder="Search by product name or brand"
+          value={value}
+          onChange={(e) => {
+            const next = e.target.value
+            setValue(next)
+            if (timer.current !== null) window.clearTimeout(timer.current)
+            timer.current = window.setTimeout(() => go(next), 250)
+          }}
+          className="min-h-11 w-full border border-[var(--color-border)] bg-[var(--color-surface)] py-2.5 pl-10 pr-3 text-base outline-none placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] max-lg:min-h-10 max-lg:py-1.5 sm:text-sm"
+        />
+      </label>
+    </form>
+  )
+}
 
 /**
  * The filter row, as links in all but name.
