@@ -766,7 +766,7 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
   const onHand = Math.round(Number(product.stock_qty))
   const pendingDelta = Number.isFinite(Number(change)) ? Number(change) : 0
   /** The wheel shows the count the shelf will have; the box shows the change. */
-  const wheelMax = Math.max(99, onHand + 60)
+  const wheelMax = Math.max(500, onHand + 100)
   const [reasonTouched, setReasonTouched] = useState(false)
 
   function setCountTo(next: number) {
@@ -1014,7 +1014,7 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
             <span className="block text-[var(--color-foreground)]">
               Count: <span className="tabular-nums">{Math.max(onHand + pendingDelta, 0)}</span> {product.unit}
             </span>
-            Turn the wheel to what is on the shelf.
+            Scroll or drag the wheel, press the arrows, or tap the number to type it.
             {pendingDelta !== 0 && (
               <span className="block tabular-nums">
                 {pendingDelta > 0 ? '+' : ''}
