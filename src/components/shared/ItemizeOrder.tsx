@@ -3,11 +3,11 @@
 import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { Minus, Plus, Trash2 } from 'lucide-react'
+import { Check, Minus, Plus, Search, Trash2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import { Field, Select } from '@/components/ui/field'
 import { formatMoney } from '@/lib/utils'
+import { searchScore } from '@/lib/fuzzy-search'
 
 export interface ItemizeOption {
   /** `p:<id>` or `s:<id>` — one picker for both. */
@@ -45,11 +45,33 @@ export function ItemizeOrder({
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [choice, setChoice] = useState('')
+  const [query, setQuery] = useState('')
   const [picks, setPicks] = useState<Pick[]>([])
 
-  const products = useMemo(() => options.filter((o) => o.kind === 'product'), [options])
-  const services = useMemo(() => options.filter((o) => o.kind === 'service'), [options])
+  // Type to narrow, tick as many as apply. The search forgives punctuation
+  // and typos (fuzzy-search), exact matches first; with nothing typed the
+  // whole list is there to scroll, services first since a typed-in amount is
+  // most often a treatment.
+  const results = useMemo(() => {
+    const scored = options
+      .map((o) => ({ o, score: searchScore(query, [o.name]) }))
+      .filter((x) => x.score > 0)
+    scored.sort((x, y) => y.score - x.score)
+    const list = scored.map((x) => x.o)
+    return {
+      services: list.filter((o) => o.kind === 'service'),
+      products: list.filter((o) => o.kind === 'product'),
+    }
+  }, [options, query])
+  const picked = (key: string) => picks.some((p) => p.option.key === key)
+
+  function toggle(option: ItemizeOption) {
+    setPicks((cur) =>
+      cur.some((p) => p.option.key === option.key)
+        ? cur.filter((p) => p.option.key !== option.key)
+        : [...cur, { option, qty: 1 }]
+    )
+  }
 
   const assigned = picks.reduce((s, p) => s + p.option.price_cents * p.qty, 0)
   const left = openCents - assigned
@@ -62,7 +84,6 @@ export function ItemizeOrder({
         ? cur.map((p) => (p.option.key === key ? { ...p, qty: p.qty + 1 } : p))
         : [...cur, { option, qty: 1 }]
     )
-    setChoice('')
   }
 
   function setQty(key: string, qty: number) {
@@ -111,33 +132,97 @@ export function ItemizeOrder({
 
   return (
     <div className="mt-3 w-full border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
-      <Field label="Add a product or service" htmlFor={`itemize_${orderId}`}>
-        <Select id={`itemize_${orderId}`} value={choice} onChange={(e) => add(e.target.value)}>
-          <option value="">Choose…</option>
-          {products.length > 0 && (
-            <optgroup label="Products">
-              {products.map((o) => (
-                <option key={o.key} value={o.key} disabled={(o.stock ?? 0) <= 0}>
-                  {o.name} — {formatMoney(o.price_cents)}
-                  {(o.stock ?? 0) <= 0 ? ' (none on the shelf)' : ''}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {services.length > 0 && (
-            <optgroup label="Services">
-              {services.map((o) => (
-                <option key={o.key} value={o.key}>
-                  {o.name} — {formatMoney(o.price_cents)}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </Select>
-      </Field>
+      <label className="relative block">
+        <span className="label-caps mb-2 block text-[var(--color-muted)]">
+          Search products and services, tick all that apply
+        </span>
+        <Search
+          className="pointer-events-none absolute bottom-3.5 left-3.5 h-4 w-4 text-[var(--color-muted)]"
+          strokeWidth={1.5}
+          aria-hidden
+        />
+        <input
+          id={`itemize_${orderId}`}
+          type="search"
+          data-ui="input"
+          autoComplete="off"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Type a name, e.g. facial or pumpkin"
+          className="min-h-11 w-full border border-[var(--color-border)] bg-[var(--color-surface)] py-2.5 pl-10 pr-3 text-base outline-none placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] sm:text-sm"
+        />
+      </label>
+
+      <div
+        role="group"
+        aria-label="Products and services"
+        className="mt-2 max-h-64 overflow-y-auto border border-[var(--color-border)]"
+      >
+        {results.services.length === 0 && results.products.length === 0 ? (
+          <p className="p-3 text-sm text-[var(--color-muted)]">Nothing matches that.</p>
+        ) : (
+          (
+            [
+              ['Services', results.services],
+              ['Products', results.products],
+            ] as const
+          ).map(([heading, list]) =>
+            list.length === 0 ? null : (
+              <div key={heading}>
+                <p className="label-caps sticky top-0 bg-[var(--color-linen)] px-3 py-1.5 text-[var(--color-muted)] dark:bg-[var(--color-background)]">
+                  {heading}
+                </p>
+                <ul>
+                  {list.map((o) => {
+                    const on = picked(o.key)
+                    const none = o.kind === 'product' && (o.stock ?? 0) <= 0
+                    return (
+                      <li key={o.key}>
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={on}
+                          disabled={none && !on}
+                          onClick={() => toggle(o)}
+                          className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left text-sm transition-colors hover:bg-[var(--color-clay-soft)] disabled:opacity-50 disabled:hover:bg-transparent dark:hover:bg-[var(--color-background)]"
+                        >
+                          <span
+                            aria-hidden
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center border ${
+                              on
+                                ? 'border-[var(--color-foreground)] bg-[var(--color-foreground)] text-[var(--color-background)]'
+                                : 'border-[var(--color-border)]'
+                            }`}
+                          >
+                            {on && <Check className="h-3.5 w-3.5" strokeWidth={2.5} />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            {o.name}
+                            {none && (
+                              <span className="ml-2 text-xs text-[var(--color-muted)]">none on the shelf</span>
+                            )}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-[var(--color-muted)]">
+                            {formatMoney(o.price_cents)}
+                          </span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )
+          )
+        )}
+      </div>
 
       {picks.length > 0 && (
-        <ul className="mt-4 space-y-2">
+        <p className="label-caps mt-4 text-[var(--color-muted)]">
+          Assigning {picks.length} {picks.length === 1 ? 'item' : 'items'}
+        </p>
+      )}
+      {picks.length > 0 && (
+        <ul className="mt-2 space-y-2">
           {picks.map((p) => (
             <li key={p.option.key} className="flex items-center gap-2 text-sm">
               <span className="min-w-0 flex-1 truncate">{p.option.name}</span>
