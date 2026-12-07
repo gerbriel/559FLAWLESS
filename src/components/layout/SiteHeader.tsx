@@ -10,6 +10,7 @@ import { SearchField } from '@/components/ui/dashboard'
 import { Container } from '@/components/ui/section'
 import { cn } from '@/lib/utils'
 import { useCart } from '@/store/cart'
+import { useSignedInEmail } from '@/components/shared/SignedInIdentity'
 
 interface NavCategory {
   name: string
@@ -205,13 +206,7 @@ export function SiteHeader({ categories }: { categories: NavCategory[] }) {
             {/* Always /account — it redirects anonymous visitors to sign in and
                 staff to the dashboard. Resolving that here would need a session,
                 which would make every public page render dynamically. */}
-            <Link
-              href="/account"
-              className="hidden h-11 w-11 items-center justify-center transition-colors hover:text-[var(--color-accent)] sm:flex"
-              aria-label="Your account"
-            >
-              <User className="h-5 w-5" strokeWidth={1.5} />
-            </Link>
+            <AccountLink />
 
             <ButtonLink href="/services" size="sm" className="hidden h-11 sm:inline-flex">
               Book now
@@ -310,5 +305,25 @@ export function SiteHeader({ categories }: { categories: NavCategory[] }) {
         </div>
       )}
     </header>
+  )
+}
+
+/**
+ * The person icon with its word beside it: "Log in" for a visitor, "Account"
+ * once the browser knows there is a session. The page itself is static and
+ * cannot know, so the label starts as "Log in" and is corrected after load;
+ * the link is /account either way, which sends a visitor to sign in.
+ */
+function AccountLink() {
+  const { email, resolved } = useSignedInEmail()
+  const signedIn = resolved && !!email
+  return (
+    <Link
+      href="/account"
+      className="hidden h-11 items-center gap-2 px-2 transition-colors hover:text-[var(--color-accent)] sm:flex"
+    >
+      <User className="h-5 w-5" strokeWidth={1.5} aria-hidden />
+      <span className="label-caps">{signedIn ? 'Account' : 'Log in'}</span>
+    </Link>
   )
 }
