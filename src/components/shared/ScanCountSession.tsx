@@ -25,10 +25,16 @@ import { cn } from '@/lib/utils'
 import { dateKeyInTimeZone } from '@/lib/time'
 import {
   barcodeVariants,
-  matchProductByBarcode,
+  matchProductsByBarcode,
   notProductBarcodeMessage,
+  pickShelfMatch,
   readBarcode,
+  shelfLabel,
+  shelfSide,
+  splitHolders,
+  type ShelfSide,
 } from '@/types/barcode'
+import { findBarcodeHolders, sameSideBarcodeMessage, SHARED_CODE_REFUSED, type BarcodeHolder } from '@/lib/barcode-holders'
 import {
   bumpLine,
   parseStoredSession,
@@ -65,6 +71,13 @@ import { CameraPreview, useBarcodeCamera } from './BarcodeCameraScanner'
  * The tally is kept in this browser's storage under the user and the purpose
  * after every change, so a reload, a dead battery or a closed tab loses
  * nothing; the page offers to resume it.
+ *
+ * One code, two shelves (097): a barcode can be on a retail row and its
+ * back-bar twin. A scan that matches both asks once which shelf (no beep, no
+ * count until answered) and the answer is kept for that code for the rest of
+ * the session, since a shelf is counted one side at a time. Opened from the
+ * Retail or Back bar filter, that side is taken without asking. Either way the
+ * choice shows with a Change control.
  */
 
 export interface CountProduct {
@@ -81,6 +94,17 @@ export interface CountProduct {
 }
 
 type Phase = 'closed' | 'choose' | 'scanning' | 'review'
+
+/** A code on both sides, and which one this session is counting. */
+interface ShelfMemory {
+  side: ShelfSide
+  retail: CountProduct
+  backbar: CountProduct
+}
+
+function pairKey(retail: { id: number }, backbar: { id: number }): string {
+  return `${retail.id}-${backbar.id}`
+}
 
 /** Long enough that a bottle held in frame counts once; short enough to scan the next one. */
 const CAMERA_REPEAT_GUARD_MS = 1200
@@ -328,6 +352,7 @@ export function ScanCountSession({
   products,
   scope,
   timeZone,
+  preferredSide = null,
 }: {
   userId: string
   /** Every active product, retail and back bar. */
@@ -335,6 +360,8 @@ export function ScanCountSession({
   /** The products the Inventory filter is showing: what "set the rest to 0" may touch. */
   scope: { label: string; ids: number[] }
   timeZone: string
+  /** The Inventory filter the session was opened from, when it names a side. */
+  preferredSide?: ShelfSide | null
 }) {
   const router = useRouter()
   const [phase, setPhase] = React.useState<Phase>('closed')
@@ -356,6 +383,17 @@ export function ScanCountSession({
   const [picked, setPicked] = React.useState<CountProduct | null>(null)
   const [assignBusy, setAssignBusy] = React.useState(false)
   const [assignError, setAssignError] = React.useState<string | null>(null)
+  // The picked product's twin on the other side already has the code: say so
+  // and ask before saving it on both.
+  const [sharing, setSharing] = React.useState<{ product: CountProduct; holder: BarcodeHolder } | null>(
+    null
+  )
+
+  // Codes on two rows: the open question, and the answers so far this session.
+  const [shelfAsk, setShelfAsk] = React.useState<{ code: string; retail: CountProduct; backbar: CountProduct } | null>(
+    null
+  )
+  const [shelves, setShelves] = React.useState<Record<string, ShelfMemory>>({})
 
   const [flash, setFlash] = React.useState<{ id: number; name: string; key: number } | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
@@ -455,9 +493,28 @@ export function ScanCountSession({
       if (code !== unknown.code) showNotice(`Not counted: ${code}. Answer the new barcode first.`)
       return
     }
-    const product = matchProductByBarcode(code, catalogue)
-    if (product) {
-      countOne(product)
+    if (shelfAsk) {
+      if (code !== shelfAsk.code) showNotice(`Not counted: ${code}. Pick a shelf for ${shelfAsk.code} first.`)
+      return
+    }
+    const matches = matchProductsByBarcode(code, catalogue)
+    const both = pickShelfMatch(matches)
+    if (both.kind === 'choose') {
+      const key = pairKey(both.retail, both.backbar)
+      const side = shelves[key]?.side ?? preferredSide
+      if (!side) {
+        // No beep and no count: the bottle has not been counted yet.
+        setShelfAsk({ code, retail: both.retail, backbar: both.backbar })
+        return
+      }
+      if (!shelves[key]) {
+        setShelves((cur) => ({ ...cur, [key]: { side, retail: both.retail, backbar: both.backbar } }))
+      }
+      countOne(side === 'retail' ? both.retail : both.backbar)
+      return
+    }
+    if (both.kind === 'one') {
+      countOne(both.product)
       return
     }
     if (skipped.includes(code)) {
@@ -467,8 +524,26 @@ export function ScanCountSession({
     beep(audioRef.current, 'new')
     setAssignError(null)
     setReplacing(null)
+    setSharing(null)
     setPicked(null)
     setUnknown({ code })
+  }
+
+  function chooseShelf(side: ShelfSide) {
+    if (!shelfAsk) return
+    const { retail, backbar } = shelfAsk
+    setShelves((cur) => ({ ...cur, [pairKey(retail, backbar)]: { side, retail, backbar } }))
+    setShelfAsk(null)
+    countOne(side === 'retail' ? retail : backbar)
+  }
+
+  /** Flip a remembered shelf. Only what is scanned from now on is affected. */
+  function flipShelf(key: string) {
+    setShelves((cur) => {
+      const memo = cur[key]
+      if (!memo) return cur
+      return { ...cur, [key]: { ...memo, side: memo.side === 'retail' ? 'backbar' : 'retail' } }
+    })
   }
 
   function handleRejected(text: string) {
@@ -493,6 +568,9 @@ export function ScanCountSession({
     setLines(resume?.lines ?? [])
     setStartedAt(resume?.startedAt || Date.now())
     setUnknown(null)
+    setShelfAsk(null)
+    setShelves({})
+    setSharing(null)
     setFailures([])
     setNotice(null)
     setCurrent(null)
@@ -513,6 +591,7 @@ export function ScanCountSession({
     // The tally stays in storage; "Resume count" brings it back.
     setPhase('closed')
     setUnknown(null)
+    setShelfAsk(null)
     setCameraOn(false)
   }
 
@@ -537,12 +616,13 @@ export function ScanCountSession({
     countOne(product)
     setUnknown(null)
     setReplacing(null)
+    setSharing(null)
     setPicked(null)
     setAssignError(null)
     if (message) showNotice(message)
   }
 
-  async function assignBarcode(product: CountProduct) {
+  async function assignBarcode(product: CountProduct, shareConfirmed = false) {
     if (!unknown) return
     const code = unknown.code
     if (code.length < 8 || code.length > 14) {
@@ -557,27 +637,27 @@ export function ScanCountSession({
 
     // Another product may already carry the same number in another form (a
     // leading zero), or an archived one may hold it. The unique index only
-    // sees the exact string, so ask first rather than end up with two.
-    const { data: holders, error: lookupError } = await supabase
-      .from('products')
-      .select('id, name, archived_at, is_active')
-      .in('barcode', barcodeVariants(code))
-      .neq('id', product.id)
-      .limit(1)
-
-    if (lookupError) {
+    // sees the exact string, so ask first rather than end up with two. Since
+    // 097 a holder on the other side (retail vs back bar) is the same bottle's
+    // twin and may keep it; one on the same side blocks.
+    const holders = await findBarcodeHolders(code, product.id)
+    if (holders === null) {
       setAssignBusy(false)
       setAssignError('Could not check that barcode. Try again, or count it without saving the code.')
       return
     }
-    const holder = (holders ?? [])[0]
-    if (holder) {
+    const { blocking, sharing: twin } = splitHolders(holders, product)
+    if (blocking) {
       setAssignBusy(false)
       setAssignError(
-        `That barcode is already on ${holder.name}${
-          holder.archived_at || !holder.is_active ? ', which is archived' : ''
-        }. Count it without saving the code, or fix the barcode on that product first.`
+        `${sameSideBarcodeMessage(blocking)} Count it without saving the code, or fix the barcode on that product first.`
       )
+      return
+    }
+    if (twin && !shareConfirmed) {
+      setAssignBusy(false)
+      setReplacing(null)
+      setSharing({ product, holder: twin })
       return
     }
 
@@ -594,7 +674,9 @@ export function ScanCountSession({
     if (error) {
       setAssignError(
         error.code === '23505'
-          ? 'Another product already has that barcode.'
+          ? shareConfirmed
+            ? SHARED_CODE_REFUSED
+            : `Another product on ${shelfLabel(shelfSide(product))} already has that barcode. A barcode can be on one retail product and one back-bar product.`
           : error.code === '23514'
             ? 'A barcode is 8 to 14 digits.'
             : error.message || 'Could not save that barcode.'
@@ -626,6 +708,7 @@ export function ScanCountSession({
     setSkipped((cur) => [...cur, unknown.code])
     setUnknown(null)
     setReplacing(null)
+    setSharing(null)
     setPicked(null)
     setAssignError(null)
   }
@@ -958,6 +1041,27 @@ export function ScanCountSession({
                       <span className="text-amber-800 dark:text-amber-400">{notice}</span>
                     ) : null}
                   </p>
+
+                  {Object.keys(shelves).length > 0 && (
+                    <ul className="mt-2 space-y-1">
+                      {Object.entries(shelves).map(([key, memo]) => (
+                        <li key={key} className="flex flex-wrap items-center gap-x-2 text-xs text-[var(--color-muted)]">
+                          <span className="min-w-0 truncate">
+                            {(memo.side === 'retail' ? memo.retail : memo.backbar).name}. Counting as{' '}
+                            {memo.side === 'retail' ? 'retail' : 'back bar'}.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => flipShelf(key)}
+                            className="min-h-8 underline underline-offset-2 hover:text-[var(--color-accent)]"
+                            aria-label={`Change: count ${memo.retail.name} as ${memo.side === 'retail' ? 'back bar' : 'retail'} from now on`}
+                          >
+                            Change
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </Panel>
 
                 <div>
@@ -1189,7 +1293,7 @@ export function ScanCountSession({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={lines.length === 0 || busy || unknown !== null}
+                  disabled={lines.length === 0 || busy || unknown !== null || shelfAsk !== null}
                   onClick={() => void openReview()}
                 >
                   {busy ? 'Reading stock…' : 'Review and save'}
@@ -1218,6 +1322,58 @@ export function ScanCountSession({
           </div>
         </div>
 
+        {/* ── One code, two shelves: which one is being counted ── */}
+        {phase === 'scanning' && shelfAsk && (
+          <div className="absolute inset-0 z-10 flex items-end bg-black/50 sm:items-center sm:justify-center">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="scan_shelf_title"
+              data-ui="panel"
+              className="w-full border border-[var(--color-border)] bg-[var(--color-surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:max-w-lg"
+            >
+              <p className="label-caps text-[var(--color-accent)]">Which shelf?</p>
+              <h3 id="scan_shelf_title" className="display mt-1 text-xl">
+                <span className="tabular-nums">{shelfAsk.code}</span> is on two products
+              </h3>
+              <p className="mt-1 text-sm text-[var(--color-muted)]">
+                Not counted yet. Pick one and it counts as one; the rest of this {copy.title.toLowerCase()} counts this
+                code the same way until you change it.
+              </p>
+              <div className="mt-4 grid gap-2">
+                <Button
+                  type="button"
+                  className="h-auto min-h-14 justify-start whitespace-normal py-3 text-left"
+                  onClick={() => chooseShelf('retail')}
+                >
+                  Retail shelf: {shelfAsk.retail.name}
+                </Button>
+                <Button
+                  type="button"
+                  variant="subtle"
+                  className="h-auto min-h-14 justify-start whitespace-normal py-3 text-left"
+                  onClick={() => chooseShelf('backbar')}
+                >
+                  Back bar: {shelfAsk.backbar.name}
+                </Button>
+              </div>
+              <div className="mt-4 flex justify-end border-t border-[var(--color-border)] pt-4">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    showNotice(`Not counted: ${shelfAsk.code}.`)
+                    setShelfAsk(null)
+                  }}
+                >
+                  Not now
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ── New barcode: a sheet from the bottom, where the thumb is ── */}
         {phase === 'scanning' && unknown && (
           <div className="absolute inset-0 z-10 flex items-end bg-black/50 sm:items-center sm:justify-center">
@@ -1236,7 +1392,32 @@ export function ScanCountSession({
                 Pick it once and the barcode is saved on that product, then it counts as one.
               </p>
 
-              {replacing ? (
+              {sharing ? (
+                <div className="mt-4 space-y-3">
+                  <p className="text-sm">
+                    {sharing.holder.name} on {shelfLabel(shelfSide(sharing.holder))} already has{' '}
+                    <span className="tabular-nums">{unknown.code}</span>. Save it on {sharing.product.name}{' '}
+                    ({shelfLabel(shelfSide(sharing.product))}) too? {sharing.holder.name} keeps it, and
+                    a scan of this code will ask which shelf.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={assignBusy}
+                      onClick={() => void assignBarcode(sharing.product, true)}
+                    >
+                      {assignBusy ? 'Saving…' : 'Save on both and count'}
+                    </Button>
+                    <Button type="button" size="sm" variant="subtle" onClick={() => finishUnknown(sharing.product)}>
+                      Count without saving the code
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setSharing(null)}>
+                      Pick another
+                    </Button>
+                  </div>
+                </div>
+              ) : replacing ? (
                 <div className="mt-4 space-y-3">
                   <p className="text-sm">
                     {replacing.name} already has barcode{' '}
@@ -1269,7 +1450,7 @@ export function ScanCountSession({
               {assignError && (
                 <div className="mt-3 space-y-2">
                   <p className="text-sm text-red-700 dark:text-red-400">{assignError}</p>
-                  {picked && !replacing && (
+                  {picked && !replacing && !sharing && (
                     <Button
                       type="button"
                       size="sm"
@@ -1282,7 +1463,7 @@ export function ScanCountSession({
                   )}
                 </div>
               )}
-              {assignBusy && !replacing && <p className="mt-3 text-sm text-[var(--color-muted)]">Saving…</p>}
+              {assignBusy && !replacing && !sharing && <p className="mt-3 text-sm text-[var(--color-muted)]">Saving…</p>}
 
               <div className="mt-5 flex flex-wrap gap-2 border-t border-[var(--color-border)] pt-4">
                 <Button type="button" size="sm" variant="subtle" onClick={skipUnknown}>

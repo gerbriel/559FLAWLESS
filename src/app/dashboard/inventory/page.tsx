@@ -456,6 +456,9 @@ export default async function InventoryPage({ searchParams }: Props) {
                 userId={user.id}
                 timeZone={timeZone}
                 scope={countScope}
+                preferredSide={
+                  view.filter === 'retail' ? 'retail' : view.filter === 'backbar' ? 'backbar' : null
+                }
                 products={(tally ?? []).map((p) => ({
                   id: p.id,
                   name: p.name,
@@ -532,6 +535,7 @@ export default async function InventoryPage({ searchParams }: Props) {
             sku: p.sku,
             stock_qty: Number(p.stock_qty),
             unit: p.unit,
+            is_retail: p.is_retail,
           }))}
         />
       </div>
@@ -742,6 +746,7 @@ export default async function InventoryPage({ searchParams }: Props) {
                         productId={p.id}
                         productName={p.name}
                         initialBarcode={p.barcode}
+                        isRetail={p.is_retail}
                       />
                     </div>
                   </div>

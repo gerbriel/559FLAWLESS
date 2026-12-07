@@ -12,7 +12,9 @@ import { Field, Input, Select, Textarea } from '@/components/ui/field'
 import { ImageField, ImageGalleryField } from '@/components/shared/ImageField'
 import { describe, productBlockers, productSaleCount } from '@/lib/catalog-delete'
 import { BarcodeField } from './BarcodeField'
-import { normalizeBarcode, isValidGtin, notProductBarcodeMessage, readBarcode } from '@/types/barcode'
+import { normalizeBarcode, isValidGtin, notProductBarcodeMessage, readBarcode, shelfLabel } from '@/types/barcode'
+import { findBarcodeHolders, sameSideBarcodeMessage, SHARED_CODE_REFUSED } from '@/lib/barcode-holders'
+import { useCounterpartBarcode } from './useCounterpartBarcode'
 import { slugify } from '@/lib/utils'
 import type { StockReason } from '@/types/database'
 
@@ -106,7 +108,9 @@ function collidedField(error: WriteError): 'sku' | 'slug' | 'barcode' | null {
   const text = `${error.details ?? ''} ${error.message ?? ''}`
   if (/Key \(sku\)|products_sku_key/.test(text)) return 'sku'
   if (/Key \(slug\)|products_slug_key/.test(text)) return 'slug'
-  if (/Key \(barcode\)|products_barcode_key/.test(text)) return 'barcode'
+  // 040's products_barcode_key, or 097's products_barcode_side_key on
+  // (barcode, is_retail), whose detail reads `Key (barcode, is_retail)=...`.
+  if (/Key \(barcode|products_barcode_(side_)?key/.test(text)) return 'barcode'
   return null
 }
 
@@ -251,6 +255,14 @@ function NewProduct({
   const derivedSku = skuFromName(trimmedName)
   const derivedSlug = slugify(trimmedName)
   const code = normalizeBarcode(barcode)
+  // "Toner (back bar)" being added while "Toner" already has its code (or the
+  // other way round): offer the same code, which 097 allows.
+  const counterpart = useCounterpartBarcode({
+    productId: null,
+    name: trimmedName,
+    isRetail: retail,
+    enabled: open && barcode.trim() === '',
+  })
   const opening = Number(count)
   const external = externalUrl.trim() !== ''
   const priceCents = toCents(price)
@@ -393,13 +405,27 @@ function NewProduct({
       }
       if (failure.code === '23505') {
         const field = collidedField(failure)
+        if (field === 'barcode' && code) {
+          // Name the product that has it. A row that is retail and back bar
+          // counts as retail under 097's rule.
+          const holders = await findBarcodeHolders(code, null)
+          const blocking = holders?.find((h) => h.is_retail === retail)
+          if (blocking) {
+            toast.error(sameSideBarcodeMessage(blocking))
+            return
+          }
+          if (holders && holders.length > 0) {
+            toast.error(SHARED_CODE_REFUSED)
+            return
+          }
+        }
         toast.error(
           field === 'sku'
             ? `The SKU “${sku.trim() || derivedSku}” is already on another product. Change it, or clear the box and one will be made from the name.`
             : field === 'slug'
               ? `Another product already uses the web address “${derivedSlug}”. Give this one a slightly different name.`
               : field === 'barcode'
-                ? 'Another product already carries that barcode.'
+                ? `Another product on ${shelfLabel(retail ? 'retail' : 'backbar')} already carries that barcode. A barcode can be on one retail product and one back-bar product.`
                 : 'Something about this product is already used by another one.'
         )
         return
@@ -518,6 +544,17 @@ function NewProduct({
               placeholder="0123456789012"
             />
           </Field>
+
+          {counterpart && barcode.trim() === '' && (
+            <button
+              type="button"
+              onClick={() => setBarcode(counterpart.barcode)}
+              className="block w-full border border-dashed border-[var(--color-border)] px-3 py-2 text-left text-sm hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] sm:col-span-2"
+            >
+              Use the same barcode as {counterpart.name}:{' '}
+              <span className="tabular-nums">{counterpart.barcode}</span>
+            </button>
+          )}
 
           {code !== null && code.length >= 8 && code.length <= 14 && !isValidGtin(code) && (
             <p className="text-xs text-[var(--color-muted)] sm:col-span-2">
@@ -811,6 +848,20 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
     productLine.trim() !== (product.product_line ?? '')
 
   /**
+   * Why ticking or unticking Retail was refused (097): the side it would move
+   * to already has a product with this barcode, and a side holds one.
+   */
+  async function flipClashMessage(toRetail: boolean): Promise<string> {
+    const side = shelfLabel(toRetail ? 'retail' : 'backbar')
+    const { data } = await createClient().from('products').select('barcode').eq('id', product.id).maybeSingle()
+    const holders = data?.barcode ? await findBarcodeHolders(data.barcode, product.id) : null
+    const blocking = holders?.find((h) => h.is_retail === toRetail)
+    return blocking
+      ? `${product.name} cannot move to ${side}: ${blocking.name} is already there with the same barcode, and a barcode can be on one retail product and one back-bar product. Clear the barcode on one of them first.`
+      : `${product.name} cannot move to ${side}: another product there already has the same barcode. Clear the barcode on one of them first.`
+  }
+
+  /**
    * One save for the whole panel. Apply and Save settings both land here: a
    * pending stock change goes through adjust_stock (so it is logged), and any
    * edited setting is written in the same press. Everything is checked before
@@ -904,10 +955,15 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
       const { error } = await supabase.from('products').update(settings).eq('id', product.id)
       if (error) {
         setBusy(false)
+        const flipped = settings.is_retail !== product.is_retail
+        const why =
+          error.code === '23505' && collidedField(error) === 'barcode' && flipped
+            ? await flipClashMessage(settings.is_retail)
+            : null
         toast.error(
           delta !== 0
-            ? 'The count was saved, but the other settings could not be.'
-            : 'Could not save those settings.'
+            ? `The count was saved, but the other settings could not be.${why ? ` ${why}` : ''}`
+            : why ?? 'Could not save those settings.'
         )
         router.refresh()
         return
@@ -1143,7 +1199,7 @@ function EditProduct({ product, lines }: { product: EditableProduct; lines: stri
       </div>
 
       <div className="space-y-3 border-t border-[var(--color-border)] pt-5">
-        <BarcodeField productId={product.id} productName={product.name} />
+        <BarcodeField productId={product.id} productName={product.name} isRetail={product.is_retail} />
       </div>
 
       <div className="space-y-3 border-t border-[var(--color-border)] pt-5">

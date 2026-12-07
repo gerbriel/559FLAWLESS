@@ -332,6 +332,122 @@ export function matchProductByBarcode<T extends { barcode?: string | null }>(
   return null
 }
 
+/** Every product whose barcode is the same GTIN as `code`, in list order. */
+export function matchProductsByBarcode<T extends { barcode?: string | null }>(
+  code: string,
+  products: readonly T[]
+): T[] {
+  const wanted = new Set(barcodeVariants(code))
+  if (wanted.size === 0) return []
+  return products.filter(
+    (p) => !!p.barcode && barcodeVariants(p.barcode).some((v) => wanted.has(v))
+  )
+}
+
+// ── One code, two shelves (097) ──────────────────────────────
+//
+// The same bottle can be on the books twice: the retail row a client buys and
+// the back-bar row used in the room. Since 097 they may share the barcode, so
+// a scan can match two rows. The database allows at most one row per side
+// (`products_barcode_side_key` on (barcode, is_retail)), which is what lets
+// every helper below assume "at most one of each".
+
+/** Which side of the 097 rule a row is on. A row that is both is retail. */
+export type ShelfSide = 'retail' | 'backbar'
+
+export function shelfSide(p: { is_retail: boolean }): ShelfSide {
+  return p.is_retail ? 'retail' : 'backbar'
+}
+
+/** "the retail shelf" / "the back bar", for sentences. */
+export function shelfLabel(side: ShelfSide): string {
+  return side === 'retail' ? 'the retail shelf' : 'the back bar'
+}
+
+export type ShelfMatch<T> =
+  | { kind: 'none' }
+  | { kind: 'one'; product: T }
+  /** One on each side and nothing says which: ask. */
+  | { kind: 'choose'; retail: T; backbar: T }
+
+/**
+ * What a scan on a counting surface lands on.
+ *
+ * `prefer` is the side already chosen (remembered for this code, or implied by
+ * the Inventory filter). With it, a two-row match resolves to that side; without
+ * it, the caller asks. More than one row on a side cannot happen under 097's
+ * index, but if it did the first in list order wins, as before.
+ */
+export function pickShelfMatch<T extends { is_retail: boolean }>(
+  matches: readonly T[],
+  prefer: ShelfSide | null = null
+): ShelfMatch<T> {
+  if (matches.length === 0) return { kind: 'none' }
+  const retail = matches.find((p) => p.is_retail)
+  const backbar = matches.find((p) => !p.is_retail)
+  if (!retail || !backbar) return { kind: 'one', product: (retail ?? backbar)! }
+  if (prefer === 'retail') return { kind: 'one', product: retail }
+  if (prefer === 'backbar') return { kind: 'one', product: backbar }
+  return { kind: 'choose', retail, backbar }
+}
+
+/**
+ * Who already holds a code, split by whether they block `target` from having it.
+ *
+ * `blocking` is a holder on the same side as the target: saving would break
+ * 097's rule (or, for a zero-padded variant the index cannot see, make a scan
+ * ambiguous on that side). `sharing` is a holder on the other side, which is
+ * allowed and keeps its code.
+ */
+export function splitHolders<T extends { id: number; is_retail: boolean }>(
+  holders: readonly T[],
+  target: { id: number; is_retail: boolean }
+): { blocking: T | null; sharing: T | null } {
+  const others = holders.filter((h) => h.id !== target.id)
+  return {
+    blocking: others.find((h) => h.is_retail === target.is_retail) ?? null,
+    sharing: others.find((h) => h.is_retail !== target.is_retail) ?? null,
+  }
+}
+
+/**
+ * The name a retail row and its back-bar twin have in common: a trailing
+ * "(back bar)" dropped, whitespace collapsed, case folded.
+ */
+export function baseProductName(name: string): string {
+  return name
+    .replace(/\s*\(\s*back[\s-]*bar\s*\)\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+/**
+ * The same bottle on the other side, if it has a barcode this one could reuse.
+ *
+ * Only offered when this product has no code yet: replacing a code is a
+ * deliberate act, not a one-tap suggestion.
+ */
+export function findCounterpartWithBarcode<
+  T extends { id: number; name: string; is_retail: boolean; barcode: string | null },
+>(
+  product: { id: number; name: string; is_retail: boolean; barcode: string | null },
+  candidates: readonly T[]
+): T | null {
+  if (product.barcode) return null
+  const base = baseProductName(product.name)
+  if (!base) return null
+  return (
+    candidates.find(
+      (c) =>
+        c.id !== product.id &&
+        c.is_retail !== product.is_retail &&
+        !!c.barcode &&
+        baseProductName(c.name) === base
+    ) ?? null
+  )
+}
+
 /**
  * What a scan means at the counter.
  *
@@ -344,7 +460,10 @@ export function resolveScan(
   code: string,
   products: readonly ScannableProduct[]
 ): ScanResolution {
-  const product = matchProductByBarcode(code, products)
+  // Since 097 a code can be on a retail row and its back-bar twin. The till
+  // sells the retail one, so that is the row a scan means here.
+  const matches = matchProductsByBarcode(code, products)
+  const product = matches.find((p) => p.is_retail) ?? matches[0]
   if (!product) return { kind: 'unknown', code }
   if (!product.is_active || !product.is_retail) return { kind: 'not_for_sale', code, product }
   if (product.price_cents <= 0) return { kind: 'unpriced', code, product }

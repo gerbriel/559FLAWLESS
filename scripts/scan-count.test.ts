@@ -22,10 +22,17 @@ import {
 } from '../src/lib/scan-count'
 import {
   barcodeVariants,
+  baseProductName,
+  findCounterpartWithBarcode,
   matchProductByBarcode,
+  matchProductsByBarcode,
   normalizeBarcode,
   notProductBarcodeMessage,
+  pickShelfMatch,
   readBarcode,
+  resolveScan,
+  splitHolders,
+  type ScannableProduct,
 } from '../src/types/barcode'
 
 let passed = 0
@@ -207,6 +214,93 @@ test('a tampered line is cleaned, a duplicate product dropped', () => {
 test('the key is per user and per purpose', () => {
   assert.notEqual(sessionStorageKey('a', 'count'), sessionStorageKey('b', 'count'))
   assert.notEqual(sessionStorageKey('a', 'count'), sessionStorageKey('a', 'delivery'))
+})
+
+console.log('\none code, two shelves (097)')
+
+const retailToner = { id: 10, name: 'Toner', barcode: '0712345678901', is_retail: true }
+const backBarToner = { id: 11, name: 'Toner (back bar)', barcode: '712345678901', is_retail: false }
+const twinSerum = { id: 12, name: 'Serum', barcode: '0098765432109', is_retail: true }
+const shelf = [twinSerum, backBarToner, retailToner]
+
+test('a code on both sides matches both rows, in any padding', () => {
+  assert.deepEqual(
+    matchProductsByBarcode('0712345678901', shelf).map((p) => p.id),
+    [11, 10]
+  )
+})
+test('two matches and no preference asks, naming each side', () => {
+  const m = pickShelfMatch(matchProductsByBarcode('712345678901', shelf))
+  assert.equal(m.kind, 'choose')
+  if (m.kind === 'choose') {
+    assert.equal(m.retail.id, 10)
+    assert.equal(m.backbar.id, 11)
+  }
+})
+test('a remembered side or the filter picks without asking', () => {
+  const matches = matchProductsByBarcode('712345678901', shelf)
+  assert.deepEqual(pickShelfMatch(matches, 'backbar'), { kind: 'one', product: backBarToner })
+  assert.deepEqual(pickShelfMatch(matches, 'retail'), { kind: 'one', product: retailToner })
+})
+test('one match counts straight away, whatever the preference', () => {
+  assert.deepEqual(pickShelfMatch(matchProductsByBarcode('0098765432109', shelf), 'backbar'), {
+    kind: 'one',
+    product: twinSerum,
+  })
+  assert.deepEqual(pickShelfMatch([]), { kind: 'none' })
+})
+test('only the retail row on screen (Retail filter) is one match, no question', () => {
+  assert.equal(pickShelfMatch(matchProductsByBarcode('712345678901', [retailToner, twinSerum])).kind, 'one')
+})
+
+test('the till resolves a shared code to the retail row, even listed second', () => {
+  const base: Omit<ScannableProduct, 'id' | 'name' | 'is_retail'> = {
+    barcode: '0712345678901',
+    sku: null,
+    price_cents: 4200,
+    stock_qty: 3,
+    unit: 'each',
+    is_active: true,
+    external_url: null,
+  }
+  const r = resolveScan('712345678901', [
+    { ...base, id: 11, name: 'Toner (back bar)', is_retail: false },
+    { ...base, id: 10, name: 'Toner', is_retail: true },
+  ])
+  assert.equal(r.kind, 'match')
+  if (r.kind === 'match') assert.equal(r.product.id, 10)
+})
+
+test('assigning: a holder on the other side shares, one on the same side blocks', () => {
+  const holders = [{ id: 11, name: 'Toner (back bar)', is_retail: false }]
+  assert.deepEqual(splitHolders(holders, { id: 10, is_retail: true }), {
+    blocking: null,
+    sharing: holders[0],
+  })
+  assert.deepEqual(splitHolders(holders, { id: 20, is_retail: false }), {
+    blocking: holders[0],
+    sharing: null,
+  })
+  assert.deepEqual(splitHolders(holders, { id: 11, is_retail: false }), { blocking: null, sharing: null })
+})
+
+test('the base name drops a trailing (back bar), any case and spacing', () => {
+  assert.equal(baseProductName('Toner (back bar)'), 'toner')
+  assert.equal(baseProductName('Toner  (Back Bar) '), 'toner')
+  assert.equal(baseProductName('Toner (back-bar)'), 'toner')
+  assert.equal(baseProductName('Back Bar Cleanser'), 'back bar cleanser')
+})
+test('the twin with a barcode is offered only to a product without one', () => {
+  const newBackBar = { id: 30, name: 'Serum (back bar)', is_retail: false, barcode: null }
+  assert.equal(findCounterpartWithBarcode(newBackBar, shelf)?.id, 12)
+  assert.equal(findCounterpartWithBarcode({ ...newBackBar, barcode: '0098765432109' }, shelf), null)
+  // Same side is not a twin.
+  assert.equal(findCounterpartWithBarcode({ id: 31, name: 'Serum', is_retail: true, barcode: null }, shelf), null)
+  // The other direction: a retail row finds its back-bar twin.
+  assert.equal(
+    findCounterpartWithBarcode({ id: 32, name: 'TONER', is_retail: true, barcode: null }, [backBarToner])?.id,
+    11
+  )
 })
 
 console.log(`\n${passed} passed, ${failed} failed\n`)

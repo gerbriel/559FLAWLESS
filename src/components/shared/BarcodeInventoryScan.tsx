@@ -4,7 +4,8 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
-import { barcodeVariants, matchProductByBarcode } from '@/types/barcode'
+import { Button } from '@/components/ui/button'
+import { barcodeVariants, matchProductsByBarcode, pickShelfMatch } from '@/types/barcode'
 import { BarcodeScanHint, useBarcodeScanner } from './BarcodeScanner'
 import { BarcodeCameraScanner } from './BarcodeCameraScanner'
 
@@ -19,6 +20,9 @@ import { BarcodeCameraScanner } from './BarcodeCameraScanner'
  * A code that is on file but filtered out of the current view is not an error:
  * the page reopens on All with that row focused, which is what "show me this
  * one" means.
+ *
+ * Since 097 a code can be on a retail row and its back-bar twin. When both are
+ * found, the page asks once which shelf before jumping anywhere.
  */
 
 export interface InventoryScanRow {
@@ -28,7 +32,10 @@ export interface InventoryScanRow {
   sku: string | null
   stock_qty: number
   unit: string
+  is_retail: boolean
 }
+
+type FoundRow = { id: number; name: string; is_retail: boolean; onScreen: boolean }
 
 /** Wait for the row's editor to render, then put the cursor in the amount box. */
 function focusAdjuster(productId: number, attempts = 20) {
@@ -69,6 +76,9 @@ export function BarcodeInventoryScan({
   const router = useRouter()
   const [lastCode, setLastCode] = React.useState<string | null>(null)
   const [camera, setCamera] = React.useState(false)
+  const [choice, setChoice] = React.useState<{ code: string; retail: FoundRow; backbar: FoundRow } | null>(
+    null
+  )
 
   const rowsRef = React.useRef(rows)
   React.useEffect(() => {
@@ -82,13 +92,34 @@ export function BarcodeInventoryScan({
     return () => window.clearTimeout(id)
   }, [focusId])
 
+  const go = React.useCallback(
+    (row: FoundRow) => {
+      if (row.onScreen && jumpToRow(row.id)) return
+      toast.message(`${row.name} is outside this filter.`, {
+        description: 'Showing all stock.',
+      })
+      router.push(`/dashboard/inventory?filter=all&focus=${row.id}`)
+    },
+    [router]
+  )
+
   const handleCode = React.useCallback(
     async (code: string) => {
       setLastCode(code)
+      setChoice(null)
 
-      const here = matchProductByBarcode(code, rowsRef.current)
-      if (here) {
-        if (jumpToRow(here.id)) return
+      // On screen first. Under a Retail or Back bar filter only that side is
+      // listed, so the filter has already said which shelf this is.
+      const here = pickShelfMatch(matchProductsByBarcode(code, rowsRef.current))
+      if (here.kind === 'one') {
+        if (jumpToRow(here.product.id)) return
+      } else if (here.kind === 'choose') {
+        setChoice({
+          code,
+          retail: { ...here.retail, onScreen: true },
+          backbar: { ...here.backbar, onScreen: true },
+        })
+        return
       }
 
       // Not on screen. It may still be on file — back bar while the Retail
@@ -96,36 +127,42 @@ export function BarcodeInventoryScan({
       const variants = barcodeVariants(code)
       const { data } = await createClient()
         .from('products')
-        .select('id, name, barcode, is_active, archived_at')
+        .select('id, name, barcode, is_retail, is_active, archived_at')
         .in('barcode', variants)
-        .limit(1)
+        .limit(10)
 
-      const found = (data ?? [])[0] as
-        | { id: number; name: string; is_active: boolean; archived_at: string | null }
-        | undefined
+      const all = data ?? []
+      const live = all.filter((r) => !r.archived_at && r.is_active)
 
-      if (!found) {
+      if (all.length === 0) {
         toast.error(`No product carries the barcode ${code}.`, {
           description: 'Open a product and save the code against it first.',
         })
         return
       }
 
-      if (found.archived_at || !found.is_active) {
-        toast.error(`${found.name} is archived.`)
+      if (live.length === 0) {
+        toast.error(`${all[0].name} is archived.`)
         return
       }
 
-      toast.message(`${found.name} is outside this filter.`, {
-        description: 'Showing all stock.',
-      })
-      router.push(`/dashboard/inventory?filter=all&focus=${found.id}`)
+      const onScreen = new Set(rowsRef.current.map((r) => r.id))
+      const found = pickShelfMatch(live)
+      if (found.kind === 'choose') {
+        setChoice({
+          code,
+          retail: { ...found.retail, onScreen: onScreen.has(found.retail.id) },
+          backbar: { ...found.backbar, onScreen: onScreen.has(found.backbar.id) },
+        })
+        return
+      }
+      if (found.kind === 'one') go({ ...found.product, onScreen: onScreen.has(found.product.id) })
     },
-    [router]
+    [go]
   )
 
   useBarcodeScanner({
-    enabled: !camera,
+    enabled: !camera && choice === null,
     onScan: (scan) => {
       void handleCode(scan.code)
     },
@@ -145,6 +182,57 @@ export function BarcodeInventoryScan({
         lastCode={lastCode}
         onOpenCamera={() => setCamera(true)}
       />
+
+      {choice && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end bg-black/50 sm:items-center sm:justify-center"
+          onClick={() => setChoice(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="inventory_shelf_title"
+            data-ui="panel"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full border border-[var(--color-border)] bg-[var(--color-surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:max-w-lg"
+          >
+            <p className="label-caps text-[var(--color-accent)]">Two shelves</p>
+            <h3 id="inventory_shelf_title" className="display mt-1 text-xl">
+              <span className="tabular-nums">{choice.code}</span> is on two products. Which one?
+            </h3>
+            <div className="mt-4 grid gap-2">
+              <Button
+                type="button"
+                className="h-auto min-h-14 justify-start whitespace-normal py-3 text-left"
+                onClick={() => {
+                  const row = choice.retail
+                  setChoice(null)
+                  go(row)
+                }}
+              >
+                Retail shelf: {choice.retail.name}
+              </Button>
+              <Button
+                type="button"
+                variant="subtle"
+                className="h-auto min-h-14 justify-start whitespace-normal py-3 text-left"
+                onClick={() => {
+                  const row = choice.backbar
+                  setChoice(null)
+                  go(row)
+                }}
+              >
+                Back bar: {choice.backbar.name}
+              </Button>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <Button type="button" size="sm" variant="ghost" onClick={() => setChoice(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {camera && (
         <BarcodeCameraScanner

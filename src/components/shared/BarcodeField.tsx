@@ -7,8 +7,17 @@ import { Barcode as BarcodeIcon, Camera } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
-import { isValidGtin, normalizeBarcode, notProductBarcodeMessage, readBarcode } from '@/types/barcode'
+import {
+  isValidGtin,
+  normalizeBarcode,
+  notProductBarcodeMessage,
+  readBarcode,
+  shelfLabel,
+  shelfSide,
+} from '@/types/barcode'
+import { findBarcodeHolders, sameSideBarcodeMessage, SHARED_CODE_REFUSED } from '@/lib/barcode-holders'
 import { BarcodeCameraScanner } from './BarcodeCameraScanner'
+import { useCounterpartBarcode } from './useCounterpartBarcode'
 
 /**
  * The barcode on one product.
@@ -21,16 +30,25 @@ import { BarcodeCameraScanner } from './BarcodeCameraScanner'
  * The field carries `data-barcode-capture` so a page-level scan listener leaves
  * it alone: while this input has focus, a scanner typing into it and pressing
  * Enter should fill the field and save, not be intercepted and looked up.
+ *
+ * Since 097 a code may be on one retail row and one back-bar row (the same
+ * bottle, sold and used). Saving a code the other side already has succeeds
+ * and says the other row keeps it; a code already on this side is refused
+ * with the product that has it. When the twin on the other side has a code
+ * and this one has none, the field offers it as a one-tap fill.
  */
 
 export function BarcodeField({
   productId,
   productName,
   initialBarcode,
+  isRetail: isRetailProp,
   onSaved,
 }: {
   productId: number
   productName?: string
+  /** Which side of 097's rule this product is on. Read with the barcode if not given. */
+  isRetail?: boolean
   /** Skip the read if the caller already has it. */
   initialBarcode?: string | null
   onSaved?: (barcode: string | null) => void
@@ -43,33 +61,64 @@ export function BarcodeField({
   const [error, setError] = React.useState<string | null>(null)
   const [camera, setCamera] = React.useState(false)
   const [loaded, setLoaded] = React.useState(initialBarcode !== undefined)
+  const [readRetail, setReadRetail] = React.useState<boolean | undefined>(undefined)
+  const [readName, setReadName] = React.useState<string | undefined>(undefined)
+  const isRetail = isRetailProp ?? readRetail
+  const name = productName ?? readName ?? ''
 
   // Only read when the caller could not tell us. The editor is usually opened
   // one row at a time, so this is one small query, not one per product on the
   // page.
   React.useEffect(() => {
-    if (loaded || !open) return
+    const needSide = isRetailProp === undefined && readRetail === undefined
+    if ((loaded && !needSide) || !open) return
     let cancelled = false
     void (async () => {
       const { data } = await createClient()
         .from('products')
-        .select('barcode')
+        .select('barcode, is_retail, name')
         .eq('id', productId)
         .maybeSingle()
-      if (cancelled) return
-      const current = (data as { barcode?: string | null } | null)?.barcode ?? null
-      setSaved(current)
-      setValue(current ?? '')
-      setLoaded(true)
+      if (cancelled || !data) return
+      setReadRetail(data.is_retail)
+      setReadName(data.name)
+      if (!loaded) {
+        setSaved(data.barcode)
+        setValue(data.barcode ?? '')
+        setLoaded(true)
+      }
     })()
     return () => {
       cancelled = true
     }
-  }, [loaded, open, productId])
+  }, [loaded, open, productId, isRetailProp, readRetail])
+
+  const counterpart = useCounterpartBarcode({
+    productId,
+    name,
+    isRetail,
+    enabled: open && loaded && saved === null,
+  })
 
   async function write(next: string | null) {
     setBusy(true)
     setError(null)
+
+    // Ask first, with every zero-padded rendering of the code: the index only
+    // sees the exact string. A holder on this side blocks the save; one on the
+    // other side is the same bottle's twin and keeps its code.
+    let sharedWith: string | null = null
+    if (next !== null && isRetail !== undefined) {
+      const holders = await findBarcodeHolders(next, productId)
+      const blocking = holders?.find((h) => h.is_retail === isRetail)
+      if (blocking) {
+        setBusy(false)
+        setError(sameSideBarcodeMessage(blocking))
+        return
+      }
+      const sharing = holders?.find((h) => h.is_retail !== isRetail)
+      if (sharing) sharedWith = `${sharing.name} on ${shelfLabel(shelfSide(sharing))} keeps it too.`
+    }
 
     // Selecting the row back is how a refusal becomes visible: RLS does not
     // error on an update that matches nothing, it simply changes nothing.
@@ -83,7 +132,13 @@ export function BarcodeField({
 
     if (writeError) {
       if (writeError.code === '23505') {
-        setError('Another product already has that barcode.')
+        const holders = next !== null ? await findBarcodeHolders(next, productId) : null
+        const blocking = holders?.find((h) => isRetail === undefined || h.is_retail === isRetail)
+        setError(
+          blocking
+            ? sameSideBarcodeMessage(blocking)
+            : SHARED_CODE_REFUSED
+        )
       } else if (writeError.code === '23514') {
         setError('A barcode is 8 to 14 digits.')
       } else {
@@ -101,7 +156,10 @@ export function BarcodeField({
     setSaved(stored)
     setValue(stored ?? '')
     onSaved?.(stored)
-    toast.success(stored ? 'Barcode saved.' : 'Barcode cleared.')
+    toast.success(
+      stored ? 'Barcode saved.' : 'Barcode cleared.',
+      stored && sharedWith ? { description: sharedWith } : undefined
+    )
     router.refresh()
   }
 
@@ -168,6 +226,21 @@ export function BarcodeField({
             placeholder="0123456789012"
           />
         </Field>
+
+        {counterpart && value.trim() === '' && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setValue(counterpart.barcode)
+              void write(counterpart.barcode)
+            }}
+            className="block w-full border border-dashed border-[var(--color-border)] px-3 py-2 text-left text-sm hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] disabled:opacity-60"
+          >
+            Use the same barcode as {counterpart.name}:{' '}
+            <span className="tabular-nums">{counterpart.barcode}</span>
+          </button>
+        )}
 
         {value.length > 0 &&
           normalizeBarcode(value) &&
