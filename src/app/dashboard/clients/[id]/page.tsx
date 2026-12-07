@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { AlertTriangle, Check, Calendar, Activity } from 'lucide-react'
+import { ShoppingBag, AlertTriangle, Check, Calendar, Activity } from 'lucide-react'
 import { createClient } from '@/lib/supabase/server'
 import { Badge } from '@/components/ui/badge'
 import { ButtonLink } from '@/components/ui/button'
@@ -16,6 +16,8 @@ import { PhotoReminderCard } from '@/components/shared/PhotoReminderCard'
 import { PhotoReminderPrompt } from '@/components/shared/PhotoReminderPrompt'
 import { formatMoney } from '@/lib/utils'
 import { requestNow } from '@/lib/time'
+import { loadTillData } from '@/lib/till-data'
+import { PointOfSale } from '@/components/shared/PointOfSale'
 import {
   isAdmin,
   isFrontDesk,
@@ -48,10 +50,12 @@ const SIGNED_URL_TTL_SECONDS = 300
 
 interface Props {
   params: Promise<{ id: string }>
+  searchParams: Promise<{ sell?: string }>
 }
 
-export default async function ClientDetailPage({ params }: Props) {
+export default async function ClientDetailPage({ params, searchParams }: Props) {
   const { id } = await params
+  const sellOpen = (await searchParams).sell === '1'
   const supabase = await createClient()
   const now = requestNow()
 
@@ -239,6 +243,7 @@ export default async function ClientDetailPage({ params }: Props) {
   const siteNames = new Map(sites.map((l) => [l.id, l.name]))
 
   const role = (viewer?.role ?? 'provider') as UserRole
+  const till = sellOpen && isFrontDesk(role) ? await loadTillData(supabase) : null
 
   // The intake form's question list travels with the submission so a flag id
   // ("accutane") can be rendered as the question the client actually answered.
@@ -443,6 +448,14 @@ export default async function ClientDetailPage({ params }: Props) {
                 <Calendar className="h-4 w-4" />
                 Book Appointment
               </ButtonLink>
+              <ButtonLink
+                href={sellOpen ? `/dashboard/clients/${id}` : `/dashboard/clients/${id}?sell=1#sell`}
+                variant="subtle"
+                size="sm"
+              >
+                <ShoppingBag className="h-4 w-4" />
+                {sellOpen ? 'Close sale' : 'Sell'}
+              </ButtonLink>
             </div>
           )}
         </div>
@@ -497,6 +510,40 @@ export default async function ClientDetailPage({ params }: Props) {
             </p>
           )}
         </div>
+      )}
+
+      {/* ── Sell, without leaving the record ───────────
+          The same till as Sales, locked to this client: products, services,
+          a custom amount, any payment method, their membership and perks.
+          Loaded only when Sell is pressed, so the record itself stays quick. */}
+      {sellOpen && isFrontDesk(role) && till && (
+        <section id="sell" className="mt-10 scroll-mt-28">
+          <div className="flex items-baseline justify-between gap-4">
+            <h2 className="display text-2xl">Sell to {client.first_name ?? 'this client'}</h2>
+            <a
+              href={`/dashboard/clients/${id}`}
+              className="label-caps text-[var(--color-muted)] hover:text-[var(--color-foreground)]"
+            >
+              Close
+            </a>
+          </div>
+          <div className="mt-6">
+            <PointOfSale
+              products={till.products}
+              customers={[]}
+              taxRate={till.taxRate}
+              packages={till.packages}
+              services={till.services}
+              canDiscount={isManager(role)}
+              timeZone={till.timeZone}
+              fixedClient={{
+                id: client.id,
+                name: `${client.first_name ?? ''} ${client.last_name ?? ''}`.trim() || (client.email ?? 'Client'),
+                email: client.email,
+              }}
+            />
+          </div>
+        </section>
       )}
 
       {/* A live ban is the first thing you need to know when you open the file;

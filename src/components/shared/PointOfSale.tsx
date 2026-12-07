@@ -188,6 +188,7 @@ export function PointOfSale({
   canDiscount = false,
   toRecord = [],
   timeZone = STUDIO_TZ,
+  fixedClient,
 }: {
   products: SellableProduct[]
   customers: CustomerOption[]
@@ -209,11 +210,19 @@ export function PointOfSale({
   toRecord?: CardPaymentToRecord[]
   /** The studio's zone, for the times on the payments to record. */
   timeZone?: string
+  /**
+   * The client this till is selling to, for the Sell panel on a client's
+   * record: the picker is replaced by their name and every sale, and every
+   * reset after one, stays on them.
+   */
+  fixedClient?: CustomerOption
 }) {
   const router = useRouter()
   const [search, setSearch] = useState('')
   const [lines, setLines] = useState<Line[]>([])
-  const [customerId, setCustomerId] = useState('')
+  const [customerId, setCustomerIdRaw] = useState(fixedClient?.id ?? '')
+  // A till on a client's record never lets go of that client.
+  const setCustomerId = (next: string) => setCustomerIdRaw(fixedClient ? fixedClient.id : next)
   const [walkIn, setWalkIn] = useState('')
   const [method, setMethod] = useState<
     | 'phone_link'
@@ -1313,13 +1322,16 @@ export function PointOfSale({
 
   return (
     <>
-      <CardPaymentsToRecord
-        rows={toRecord}
-        recordingId={recording?.id ?? null}
-        timeZone={timeZone}
-        disabled={busy}
-        onRecord={startRecording}
-      />
+      {/* The Sales page's job; a till on a client's record sells to them. */}
+      {!fixedClient && (
+        <CardPaymentsToRecord
+          rows={toRecord}
+          recordingId={recording?.id ?? null}
+          timeZone={timeZone}
+          disabled={busy}
+          onRecord={startRecording}
+        />
+      )}
     <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_22rem]">
       <div>
         {/* Always drawn, since a typed-in amount is always on offer — and it
@@ -2100,29 +2112,36 @@ export function PointOfSale({
         </div>
 
         <div className="mt-5 space-y-4 border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
-          <Field
-            label="Client"
-            htmlFor="pos_client"
-            hint={
-              sellingPackage
-                ? 'Required. The sessions live on their account.'
-                : 'Leave blank for a walk-in.'
-            }
-          >
-            <Select
-              id="pos_client"
-              value={customerId}
-              onChange={(e) => setCustomerId(e.target.value)}
+          {fixedClient ? (
+            <p className="text-sm">
+              <span className="label-caps mr-2 text-[var(--color-muted)]">Client</span>
+              {fixedClient.name}
+            </p>
+          ) : (
+            <Field
+              label="Client"
+              htmlFor="pos_client"
+              hint={
+                sellingPackage
+                  ? 'Required. The sessions live on their account.'
+                  : 'Leave blank for a walk-in.'
+              }
             >
-              <option value="">{sellingPackage ? 'Pick a client' : 'Walk-in'}</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                  {c.email ? ` (${c.email})` : ''}
-                </option>
-              ))}
-            </Select>
-          </Field>
+              <Select
+                id="pos_client"
+                value={customerId}
+                onChange={(e) => setCustomerId(e.target.value)}
+              >
+                <option value="">{sellingPackage ? 'Pick a client' : 'Walk-in'}</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                    {c.email ? ` (${c.email})` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
 
           {membership && (
             <p className="text-xs leading-relaxed text-[var(--color-muted)]">
