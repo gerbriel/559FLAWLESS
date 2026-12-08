@@ -23,6 +23,7 @@ import {
   type UnmatchedRow,
 } from '@/components/shared/UnmatchedCardPayments'
 
+import { AwaitingSaleActions } from '@/components/shared/AwaitingSaleActions'
 export const dynamic = 'force-dynamic'
 
 const STUDIO_TZ = 'America/Los_Angeles'
@@ -104,18 +105,26 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
   // Visits and orders a till sale is waiting on a card payment for, so Owed
   // can say so rather than chase them.
   const awaitingCard = { appointments: new Set<string>(), orders: new Set<number>() }
+  // The waiting ticket behind each of those, so the row can cancel it or reopen its payment page.
+  const ticketFor = new Map<string, { id: number; url: string | null }>()
   if (role && isFrontDesk(role)) {
     // Let go of Stripe app sales nobody charged (five minutes past their
     // time); the function checks the role and fixes the grace itself.
     await supabase.rpc('expire_overdue_till_tickets')
     const { data: open } = await supabase
       .from('till_tickets')
-      .select('appointment_id, order_id')
+      .select('id, appointment_id, order_id, stripe_checkout_url')
       .eq('status', 'awaiting')
       .limit(200)
     for (const t of open ?? []) {
-      if (t.appointment_id) awaitingCard.appointments.add(t.appointment_id)
-      if (t.order_id) awaitingCard.orders.add(t.order_id)
+      if (t.appointment_id) {
+        awaitingCard.appointments.add(t.appointment_id)
+        ticketFor.set(`a:${t.appointment_id}`, { id: t.id, url: t.stripe_checkout_url })
+      }
+      if (t.order_id) {
+        awaitingCard.orders.add(t.order_id)
+        ticketFor.set(`o:${t.order_id}`, { id: t.id, url: t.stripe_checkout_url })
+      }
     }
     const { data: parked } = await supabase
       .from('stripe_unmatched_payments')
@@ -320,6 +329,10 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
       awaitingCard:
         (visit !== null && awaitingCard.appointments.has(visit.id)) ||
         linked.some((o) => awaitingCard.orders.has(o.id)),
+      ticket:
+        (visit !== null ? ticketFor.get(`a:${visit.id}`) : undefined) ??
+        linked.map((o) => ticketFor.get(`o:${o.id}`)).find(Boolean) ??
+        null,
     }
   }
 
@@ -495,6 +508,7 @@ interface Sale {
   openCents: number
   toShip: boolean
   awaitingCard: boolean
+  ticket: { id: number; url: string | null } | null
 }
 
 function orderTone(status: string): 'success' | 'danger' | 'warning' {
@@ -588,6 +602,10 @@ function SaleRow({ sale: s, itemizeOptions }: { sale: Sale; itemizeOptions: Item
             </p>
           )
         })}
+
+        {s.awaitingCard && s.ticket && (
+          <AwaitingSaleActions ticketId={s.ticket.id} checkoutUrl={s.ticket.url} />
+        )}
 
         {s.paidWith.length > 0 && (
           <p className="mt-1.5 text-xs text-[var(--color-muted)]">Paid by {s.paidWith.join(', ')}</p>
