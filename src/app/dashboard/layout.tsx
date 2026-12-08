@@ -110,6 +110,7 @@ export default async function DashboardLayout({
               count={unreadNotifications ?? 0}
               pendingCount={pendingApprovals ?? 0}
               canApprove
+              settingsHref="/dashboard/settings/my-notifications"
             />
             <Link
               href="/"

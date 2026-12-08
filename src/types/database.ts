@@ -687,7 +687,34 @@ export type Notification = {
   read_at: string | null
   /** When the email mirror sent it (072). Null = still owed an email. */
   emailed_at: string | null
+  /**
+   * What kind of notice it is (098), set by a trigger from type, title and
+   * link. Never written by callers. Null only on a database without 098.
+   */
+  category: NotificationCategory | null
   created_at: string
+}
+
+/** The kinds of notification a staff member can turn on or off (098). */
+export type NotificationCategory =
+  | 'low_stock'
+  | 'stock_changes'
+  | 'messages'
+  | 'forms'
+  | 'bookings'
+  | 'payments'
+  | 'team'
+  | 'other'
+
+/**
+ * One person's choice for one category (098). No row means the default:
+ * off for low_stock, on for everything else.
+ */
+export type StaffNotificationPref = {
+  user_id: string
+  category: NotificationCategory
+  enabled: boolean
+  updated_at: string
 }
 
 export type Product = {
@@ -1877,6 +1904,10 @@ export type Database = {
           Rel<'notifications_appointment_id_fkey', ['appointment_id'], 'appointments', ['id']>,
           Rel<'notifications_thread_id_fkey', ['thread_id'], 'message_threads', ['id']>,
         ]
+      >
+      staff_notification_prefs: TableDef<
+        StaffNotificationPref,
+        [ToProfile<'staff_notification_prefs', 'user_id'>]
       >
       product_categories: TableDef<ProductCategory>
       brands: TableDef<Brand>

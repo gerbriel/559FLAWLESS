@@ -178,6 +178,13 @@ export default async function SettingsPage() {
             'The wording of every automatic message a client gets, when reminders and rebooking nudges go out, and what was sent or held back.',
           visible: userIsManager && !userIsSuspended,
         },
+        {
+          href: '/dashboard/settings/my-notifications',
+          label: 'My notifications',
+          description:
+            'Which kinds of notice reach your own bell: bookings, messages, payments, stock and the rest. Low stock is off until you turn it on.',
+          visible: userIsStaff,
+        },
       ],
     },
     {

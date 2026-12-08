@@ -29,12 +29,15 @@ export function NotificationBell({
   count,
   pendingCount = 0,
   canApprove = false,
+  settingsHref,
 }: {
   count: number
   /** Bookings waiting on a person, as RLS scopes them for this viewer. */
   pendingCount?: number
   /** Staff. A client has notifications about bookings but no say over them. */
   canApprove?: boolean
+  /** Staff: where they choose which kinds of notice they get (098). */
+  settingsHref?: string
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -305,6 +308,18 @@ export function NotificationBell({
                   )
                 })}
               </ul>
+            )}
+
+            {settingsHref && (
+              <div className="border-t border-[var(--color-border)] px-4 py-2.5 text-right">
+                <Link
+                  href={settingsHref}
+                  onClick={() => setOpen(false)}
+                  className="label-caps text-[var(--color-muted)] hover:text-[var(--color-accent)]"
+                >
+                  Choose what you get
+                </Link>
+              </div>
             )}
           </div>
         </>

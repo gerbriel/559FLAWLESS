@@ -372,6 +372,11 @@ const BOTTOM: NavEntry[] = [
         label: 'Client notifications',
         visible: (r) => isManager(r),
       },
+      {
+        href: '/dashboard/settings/my-notifications',
+        label: 'My notifications',
+        visible: (r) => isStaff(r),
+      },
       { href: '/dashboard/settings/team', label: 'Team', visible: (r) => isStaff(r) },
       { href: '/dashboard/settings/users', label: 'Users', visible: (r) => isAdmin(r) },
       { href: '/dashboard/settings/permissions', label: 'Permissions', visible: (r) => isAdmin(r) },
