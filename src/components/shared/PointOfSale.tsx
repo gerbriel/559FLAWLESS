@@ -155,6 +155,31 @@ function writeDraft(key: string, draft: TillDraft | null) {
   }
 }
 
+/** A sale waiting on a Stripe payment, kept so a reload brings its screen back. */
+function readStored<T>(key: string, maxAgeMs: number): T | null {
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return null
+    const box = JSON.parse(raw) as { at: number; value: T }
+    if (!box || typeof box.at !== 'number' || Date.now() - box.at > maxAgeMs) {
+      window.localStorage.removeItem(key)
+      return null
+    }
+    return box.value
+  } catch {
+    return null
+  }
+}
+
+function writeStored(key: string, value: unknown) {
+  try {
+    if (value === null) window.localStorage.removeItem(key)
+    else window.localStorage.setItem(key, JSON.stringify({ at: Date.now(), value }))
+  } catch {
+    // Private mode or a full disk: the till still works for this page view.
+  }
+}
+
 const METHODS = ['phone_link', 'stripe_app', 'cash', 'card', 'apple_pay', 'zelle', 'paypal', 'venmo', 'cashapp', 'other'] as const
 const MODES = ['retail', 'services', 'prepaid', 'custom'] as const
 
@@ -317,7 +342,13 @@ function Till({
   // A sale rung up to be paid through Stripe (090), waiting for the webhook.
   // The receipt it will become is built now, from the sale's response, and
   // shown once the ticket reads paid.
-  const [awaiting, setAwaiting] = useState<{
+  // The waiting screen (QR code or Stripe app instructions) is the only way
+  // back to a sale that is already written and waiting for its money, so it
+  // is kept in this browser: a refresh, a dropped connection or the tab being
+  // reloaded by the phone brings it straight back. The screen then asks the
+  // server where the sale stands, so a stale one resolves itself.
+  const awaitingKey = `fl_till_awaiting:${fixedClient?.id ?? 'sales'}`
+  type Awaiting = {
     ticket: TicketView
     receipt: Receipt
     canEmail: boolean
@@ -340,7 +371,21 @@ function Till({
       notes: string
       hadServices: boolean
     }
-  } | null>(null)
+  }
+  const [awaiting, setAwaiting] = useState<Awaiting | null>(() =>
+    restoreDraft ? readStored<Awaiting>(awaitingKey, 24 * 60 * 60 * 1000) : null
+  )
+  useEffect(() => {
+    if (restoreDraft) writeStored(awaitingKey, awaiting)
+  }, [restoreDraft, awaitingKey, awaiting])
+  // The waiting card replaces the whole till, which makes the page far
+  // shorter. Someone who pressed Take at the bottom of a long catalogue would
+  // otherwise be left looking at whatever the browser clamps to; bring the
+  // card (and its QR code) to the top of the screen.
+  const awaitingId = awaiting?.ticket.id ?? null
+  useEffect(() => {
+    if (awaitingId !== null) window.scrollTo({ top: 0 })
+  }, [awaitingId])
   // Recording a sale for a card payment already taken in the Stripe app
   // (094). Paid by is locked to it, and the sale is taken only when the
   // server's price for it equals the charge to the cent.
