@@ -1961,7 +1961,15 @@ function Till({
         )}
       </div>
 
-      <aside ref={salePanelRef} id="pos_sale" className="scroll-mt-36 lg:sticky lg:top-24 lg:self-start">
+      {/* From lg up the panel is pinned beside the catalogue and scrolls on its
+          own: it is often taller than the screen, and without its own scroll
+          its lower half (client, payment, Take) only appeared once the whole
+          page had been scrolled to the end. */}
+      <aside
+        ref={salePanelRef}
+        id="pos_sale"
+        className="scroll-mt-36 lg:sticky lg:top-24 lg:max-h-[calc(100dvh-7rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain"
+      >
         <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="label-caps text-[var(--color-muted)]">This sale</h2>
@@ -2410,6 +2418,8 @@ function Till({
             />
           </Field>
 
+          {/* Take stays in view at the foot of the panel's own scroll area. */}
+          <div className="lg:sticky lg:bottom-0 lg:-mx-5 lg:-mb-5 lg:border-t lg:border-[var(--color-border)] lg:bg-[var(--color-surface)] lg:px-5 lg:py-4">
           <Button
             onClick={ringUp}
             disabled={
@@ -2423,6 +2433,7 @@ function Till({
           >
             {busy ? (recording ? 'Recording…' : 'Ringing up…') : recording ? 'Record sale' : `Take ${formatMoney(total)}`}
           </Button>
+          </div>
 
           {recording && sellingPackage && (
             <p className="text-xs leading-relaxed text-[var(--color-muted)]">
