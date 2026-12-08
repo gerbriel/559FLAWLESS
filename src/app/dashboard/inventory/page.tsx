@@ -28,6 +28,7 @@ import { BarcodeInventoryScan } from '@/components/shared/BarcodeInventoryScan'
 import { ScanCountSession } from '@/components/shared/ScanCountSession'
 import { studioTimeZone } from '@/lib/csv/export'
 import { searchScore } from '@/lib/fuzzy-search'
+import { JumpButton } from '@/components/ui/jump-button'
 import { InventoryFilterPills, InventoryScope, InventorySearch, StockStepper } from '@/components/shared/InventoryControls'
 import {
   inventoryHref,
@@ -756,6 +757,9 @@ export default async function InventoryPage({ searchParams }: Props) {
           </ul>
         </Panel>
       )}
+      {/* The end of the list, and a phone's way down to it and back. */}
+      <div id="inventory-end" />
+      <JumpButton targetId="inventory-end" label="the end of the list" />
     </div>
   )
 }

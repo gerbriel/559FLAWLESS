@@ -47,6 +47,7 @@ import { BarcodeScanHint, useBarcodeScanner } from './BarcodeScanner'
 import { BarcodeCameraScanner } from './BarcodeCameraScanner'
 import { CardPaymentsToRecord, type CardPaymentToRecord } from './CardPaymentsToRecord'
 import QRCode from 'qrcode'
+import { JumpButton } from '@/components/ui/jump-button'
 
 export interface SellableProduct {
   id: number
@@ -450,7 +451,7 @@ function Till({
   // Custom amount first and by default: at this studio the counter usually
   // starts from "that's $X today", not from a bottle being scanned.
   const [mode, setMode] = useState<'retail' | 'services' | 'prepaid' | 'custom'>(
-    MODES.find((m) => m === draft?.mode && m !== 'prepaid') ?? 'custom'
+    MODES.find((m) => m === draft?.mode && m !== 'prepaid') ?? 'retail'
   )
   // Custom mode: a figure typed in at the counter, itemised later if at all.
   const [customDesc, setCustomDesc] = useState(draft?.customDesc ?? '')
@@ -1568,15 +1569,17 @@ function Till({
             data-ui="tile"
             role="group"
             aria-label="What is being sold"
-            className="mb-6 inline-flex flex-wrap border border-[var(--color-border)] p-1"
+            className="mb-6 inline-flex max-w-full overflow-x-auto border border-[var(--color-border)] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {(
               [
-                { value: 'custom' as const, label: 'Custom amount', icon: PenLine },
+                // Products first and the default, then Services, then the
+                // typed-in amount: the order a sale is usually built in.
                 { value: 'retail' as const, label: 'Products', icon: Package },
                 ...(serviceList.length > 0
                   ? [{ value: 'services' as const, label: 'Services', icon: Scissors }]
                   : []),
+                { value: 'custom' as const, label: 'Custom amount', icon: PenLine },
                 ...(packageList.length > 0
                   ? [{ value: 'prepaid' as const, label: 'Packages', icon: Layers }]
                   : []),
@@ -1592,7 +1595,7 @@ function Till({
                   onClick={() => setMode(tab.value)}
                   data-ui="button"
                   className={cn(
-                    'label-caps flex min-h-10 items-center gap-2 px-5',
+                    'label-caps flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap px-3 sm:px-5',
                     on
                       ? 'bg-[var(--color-foreground)] text-[var(--color-background)]'
                       : 'text-[var(--color-muted)] hover:text-[var(--color-foreground)]'
@@ -2495,6 +2498,14 @@ function Till({
         </div>
       </aside>
     </div>
+
+      {/* Always on a phone: jump to the sale panel (client, payment, Take), and
+          back to the top from there. Lifted clear of the total bar when it shows. */}
+      <JumpButton
+        targetId="pos_sale"
+        label="payment"
+        raised={hasLines && !sellingPackage && !salePanelSeen}
+      />
 
       {hasLines && !sellingPackage && !receipt && !awaiting && !salePanelSeen && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(0,0,0,0.08)] lg:hidden">
