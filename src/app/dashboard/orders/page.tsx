@@ -24,6 +24,7 @@ import {
 } from '@/components/shared/UnmatchedCardPayments'
 
 import { AwaitingSaleActions } from '@/components/shared/AwaitingSaleActions'
+import { DeleteCancelledOrder } from '@/components/shared/DeleteCancelledOrder'
 export const dynamic = 'force-dynamic'
 
 const STUDIO_TZ = 'America/Los_Angeles'
@@ -306,6 +307,7 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
     for (const o of linked) {
       const seen = methodsByOrder.get(o.id)
       if (seen && seen.size > 0) seen.forEach((m) => paidWith.add(m))
+      else if (o.status === 'cancelled') continue // never paid: no method to show
       else if (o.stripe_payment_intent_id) paidWith.add(STRIPE_CARD)
       else if (o.payment_method) paidWith.add(METHOD_LABEL[o.payment_method] ?? o.payment_method)
     }
@@ -458,7 +460,12 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
         ) : (
           <ul className="divide-y divide-[var(--color-border)] border-y border-[var(--color-border)]">
             {visible.map((s) => (
-              <SaleRow key={s.key} sale={s} itemizeOptions={itemizeOptions} />
+              <SaleRow
+                key={s.key}
+                sale={s}
+                itemizeOptions={itemizeOptions}
+                canDelete={!!role && isManager(role)}
+              />
             ))}
           </ul>
         )}
@@ -470,6 +477,8 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
 type View = (typeof VIEWS)[number]
 
 interface SaleOrder {
+  /** Money already taken on this order, cents. */
+  taken: number
   id: number
   order_number: string | null
   status: string
@@ -519,7 +528,16 @@ function orderTone(status: string): 'success' | 'danger' | 'warning' {
       : 'warning'
 }
 
-function SaleRow({ sale: s, itemizeOptions }: { sale: Sale; itemizeOptions: ItemizeOption[] }) {
+function SaleRow({
+  sale: s,
+  itemizeOptions,
+  canDelete,
+}: {
+  sale: Sale
+  itemizeOptions: ItemizeOption[]
+  /** Manager and up: remove a cancelled sale that took no money. */
+  canDelete: boolean
+}) {
   const outcome = s.visit ? OUTCOME[s.visit.status as AppointmentStatus] : null
   return (
     <li className="flex flex-wrap items-start gap-x-6 gap-y-3 py-5">
@@ -602,6 +620,13 @@ function SaleRow({ sale: s, itemizeOptions }: { sale: Sale; itemizeOptions: Item
             </p>
           )
         })}
+
+        {canDelete &&
+          s.orders
+            .filter((o) => o.status === 'cancelled' && o.taken === 0)
+            .map((o) => (
+              <DeleteCancelledOrder key={`x${o.id}`} orderId={o.id} label={o.order_number ?? `#${o.id}`} />
+            ))}
 
         {s.awaitingCard && s.ticket && (
           <AwaitingSaleActions ticketId={s.ticket.id} checkoutUrl={s.ticket.url} />
