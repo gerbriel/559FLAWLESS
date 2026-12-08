@@ -323,6 +323,23 @@ function Till({
     canEmail: boolean
     /** Parked card payments of the same amount, from the sale's response. */
     candidates: UnmatchedCandidate[]
+    /**
+     * What was on the counter when Take was pressed, so a sale that is
+     * cancelled or times out can be put back and paid another way. Products
+     * and the custom amount only: a treatment in the sale was already written
+     * as a visit, and stays on the record owing rather than being rung twice.
+     */
+    again: {
+      lines: Line[]
+      customAmount: string
+      customDesc: string
+      customTaxable: boolean
+      discount: string
+      customerId: string
+      walkIn: string
+      notes: string
+      hadServices: boolean
+    }
   } | null>(null)
   // Recording a sale for a card payment already taken in the Stripe app
   // (094). Paid by is locked to it, and the sale is taken only when the
@@ -1273,6 +1290,17 @@ function Till({
           receipt: built,
           canEmail: !!customerId && !!customers.find((c) => c.id === customerId)?.email,
           candidates: (data.candidates ?? []) as UnmatchedCandidate[],
+          again: {
+            lines,
+            customAmount,
+            customDesc,
+            customTaxable,
+            discount,
+            customerId,
+            walkIn,
+            notes,
+            hadServices: serviceLines.length > 0,
+          },
         })
       } else {
         setReceipt(built)
@@ -1306,6 +1334,26 @@ function Till({
         onClose={() => {
           setAwaiting(null)
           // A visit left owing shows under Pay off first next time.
+          setBalancesSeq((n) => n + 1)
+          router.refresh()
+        }}
+        hadServices={awaiting.again.hadServices}
+        canRetry={awaiting.again.lines.length > 0 || awaiting.again.customAmount !== ''}
+        onRetry={() => {
+          // Put the products and custom amount back and let them pick another
+          // way to pay. The cancelled order is gone; this rings a fresh one.
+          const a = awaiting.again
+          setLines(a.lines)
+          setCustomAmount(a.customAmount)
+          setCustomDesc(a.customDesc)
+          setCustomTaxable(a.customTaxable)
+          setDiscount(a.discount)
+          setCustomerId(a.customerId)
+          setWalkIn(a.walkIn)
+          setNotes(a.notes)
+          setMethod('card')
+          setMode(a.lines.length > 0 ? 'retail' : 'custom')
+          setAwaiting(null)
           setBalancesSeq((n) => n + 1)
           router.refresh()
         }}
@@ -2468,6 +2516,9 @@ function AwaitingPayment({
   initialCandidates,
   onPaid,
   onClose,
+  onRetry,
+  canRetry,
+  hadServices,
 }: {
   ticket: TicketView
   customer: string
@@ -2476,6 +2527,11 @@ function AwaitingPayment({
   initialCandidates?: UnmatchedCandidate[]
   onPaid: () => void
   onClose: () => void
+  /** Put the sale back on the till to be paid another way. */
+  onRetry: () => void
+  /** False when the sale was only treatments, which are already on the record. */
+  canRetry: boolean
+  hadServices: boolean
 }) {
   const [status, setStatus] = useState<'awaiting' | 'paid' | 'cancelled' | 'expired' | 'lost'>('awaiting')
   const [candidates, setCandidates] = useState<UnmatchedCandidate[]>(initialCandidates ?? [])
@@ -2602,17 +2658,30 @@ function AwaitingPayment({
             : isPhone
               ? 'The payment link has closed. Nothing was charged and no stock moved.'
               : 'Nothing has been charged yet and no stock moved. If the payment still comes through, it completes the sale.'}{' '}
-          Any treatment in the sale stays on {customer}&rsquo;s record as completed with its balance
-          owing, so it shows under Pay off first.
+          {hadServices && (
+            <>
+              The treatment in this sale stays on {customer}&rsquo;s record as completed with its
+              balance owing, so it shows under Pay off first.
+            </>
+          )}
         </p>
+        {canRetry && (
+          <p className="mt-3 text-sm leading-relaxed text-[var(--color-muted)]">
+            Pay another way puts the products{hadServices ? '' : ' and amount'} back on the till so
+            you can take cash or another method.
+          </p>
+        )}
         {status === 'cancelled' && !isPhone && (
           <p className="mt-3 text-sm leading-relaxed text-[var(--color-muted)]">
             If you already tapped the card, it shows on the Sales page under Card payments to
             record.
           </p>
         )}
-        <div className="mt-6">
-          <Button onClick={onClose}>New sale</Button>
+        <div className="mt-6 flex flex-wrap gap-3">
+          {canRetry && <Button onClick={onRetry}>Pay another way</Button>}
+          <Button variant={canRetry ? 'subtle' : 'primary'} onClick={onClose}>
+            New sale
+          </Button>
         </div>
       </div>
     )
