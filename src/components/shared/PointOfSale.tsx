@@ -805,6 +805,24 @@ function Till({
     ? subtotal
     : servicesDue - serviceDiscount + productsDue - productDiscount + customExtra + tax + towardBalance
 
+  // On a phone the sale panel sits under the whole catalogue, so the total and
+  // the way to pay would be a long scroll away. A bar pinned to the bottom of
+  // the screen carries the count and the total and jumps to the panel; it
+  // steps aside once the panel itself is on screen.
+  const salePanelRef = useRef<HTMLElement>(null)
+  const [salePanelSeen, setSalePanelSeen] = useState(false)
+  useEffect(() => {
+    const el = salePanelRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver(([entry]) => setSalePanelSeen(entry.isIntersecting), {
+      rootMargin: '0px 0px -72px 0px',
+    })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+  const saleUnits =
+    lines.reduce((n, l) => n + l.qty, 0) + serviceLines.length + (customCents > 0 ? 1 : 0)
+
   /** How the money is taken: locked to the Stripe app while recording a payment. */
   const payBy = recording ? 'stripe_app' : method
   const throughStripeNow = payBy === 'phone_link' || payBy === 'stripe_app'
@@ -1895,7 +1913,7 @@ function Till({
         )}
       </div>
 
-      <aside className="lg:sticky lg:top-24 lg:self-start">
+      <aside ref={salePanelRef} id="pos_sale" className="scroll-mt-36 lg:sticky lg:top-24 lg:self-start">
         <div className="border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="label-caps text-[var(--color-muted)]">This sale</h2>
@@ -2373,6 +2391,27 @@ function Till({
         </div>
       </aside>
     </div>
+
+      {hasLines && !sellingPackage && !receipt && !awaiting && !salePanelSeen && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(0,0,0,0.08)] lg:hidden">
+          <div className="flex items-center gap-3">
+            <p className="min-w-0 flex-1 text-sm">
+              <span className="block text-xs text-[var(--color-muted)]">
+                {saleUnits} {saleUnits === 1 ? 'item' : 'items'} in this sale
+              </span>
+              <span className="text-lg tabular-nums">{formatMoney(total)}</span>
+            </p>
+            <Button
+              type="button"
+              onClick={() =>
+                salePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+            >
+              Review and pay
+            </Button>
+          </div>
+        </div>
+      )}
     </>
   )
 }
