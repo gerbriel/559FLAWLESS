@@ -4,7 +4,7 @@ import * as React from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 
 /**
- * A round button pinned to the bottom-left corner on a phone that jumps down
+ * A round button pinned to the bottom-right corner on a phone that jumps down
  * the page to the part that matters (the payment panel on Sales, the end of
  * the list on Inventory), so nobody has to thumb through the whole catalogue
  * to reach it. Once that part is on screen the arrow turns round and goes back
@@ -49,7 +49,7 @@ export function JumpButton({
       type="button"
       onClick={go}
       aria-label={seen ? 'Back to the top' : `Jump down to ${label}`}
-      className={`fixed left-4 z-40 flex h-12 w-12 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-foreground)] text-[var(--color-background)] shadow-[0_4px_16px_rgba(0,0,0,0.18)] transition-[bottom] lg:hidden ${
+      className={`fixed right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-foreground)] text-[var(--color-background)] shadow-[0_4px_16px_rgba(0,0,0,0.18)] transition-[bottom] lg:hidden ${
         raised
           ? 'bottom-[calc(5.5rem+env(safe-area-inset-bottom))]'
           : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
