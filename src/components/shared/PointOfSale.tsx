@@ -2441,6 +2441,7 @@ function AwaitingPayment({
   const [status, setStatus] = useState<'awaiting' | 'paid' | 'cancelled' | 'expired' | 'lost'>('awaiting')
   const [candidates, setCandidates] = useState<UnmatchedCandidate[]>(initialCandidates ?? [])
   const [qr, setQr] = useState<string | null>(null)
+  const [qrFailed, setQrFailed] = useState(false)
   const [now, setNow] = useState(0)
   const [working, setWorking] = useState<string | null>(null)
   const url = ticket.checkout_url ?? null
@@ -2455,7 +2456,10 @@ function AwaitingPayment({
         if (alive) setQr(`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`)
       })
       .catch(() => {
-        if (alive) setQr(null)
+        if (alive) {
+          setQr(null)
+          setQrFailed(true)
+        }
       })
     return () => {
       alive = false
@@ -2600,6 +2604,11 @@ function AwaitingPayment({
                   // A data URL drawn in the browser; next/image has nothing to optimise.
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={qr} alt="QR code for the payment link" width={240} height={240} />
+                ) : qrFailed ? (
+                  <p className="flex h-[240px] w-[240px] items-center text-center text-sm text-neutral-700">
+                    The code could not be drawn on this device. Use Open on this device below, or
+                    email the link.
+                  </p>
                 ) : (
                   <div className="h-[240px] w-[240px]" aria-hidden />
                 )}
