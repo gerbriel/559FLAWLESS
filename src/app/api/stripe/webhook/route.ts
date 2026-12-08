@@ -5,7 +5,7 @@ import type Stripe from 'stripe'
 import { getStripe, stripeConfigured } from '@/lib/stripe'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { queueNotificationEmails } from '@/lib/notification-email'
-import { OUR_METADATA_KINDS, matchOrParkCardPayment, parkCardPayment, reasonFor } from '@/lib/till-ticket'
+import { OUR_METADATA_KINDS, matchOrParkCardPayment, notifyTicketPaid, parkCardPayment, reasonFor } from '@/lib/till-ticket'
 import { importStripeCustomer } from '@/lib/stripe-client-import'
 
 export const dynamic = 'force-dynamic'
@@ -179,7 +179,10 @@ export async function POST(request: NextRequest) {
             }),
             `settle till ticket ${ticketId}`
           )
-          if (settled) break
+          if (settled) {
+            await notifyTicketPaid(admin, ticketId)
+            break
+          }
 
           // Not settled: the ticket was cancelled (or paid by something
           // else) before this landed. Real money for nothing: park it where

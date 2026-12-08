@@ -241,6 +241,41 @@ async function notifyCardPaymentToRecord(admin: Admin, p: CardPayment): Promise<
   }
 }
 
+/**
+ * Tell the person who rang a sale up that its card payment has landed.
+ *
+ * The till's own waiting screen already turns into the receipt within a few
+ * seconds, but only for someone still looking at it. Whoever walked off to the
+ * treatment room, or rang it on another device, hears it from the bell (and
+ * its email). One notice, to the staff member on the ticket; a sale rung by
+ * the service role has nobody to tell. Best effort: a failed notice never
+ * undoes a settled payment or makes Stripe retry.
+ */
+export async function notifyTicketPaid(admin: Admin, ticketId: number): Promise<void> {
+  try {
+    const { data: t } = await admin
+      .from('till_tickets')
+      .select('id, amount_cents, method, created_by, guest_name, profiles!till_tickets_client_id_fkey(first_name, last_name)')
+      .eq('id', ticketId)
+      .maybeSingle()
+    if (!t || !t.created_by) return
+    const client = t.profiles as { first_name: string | null; last_name: string | null } | null
+    const who =
+      (client ? `${client.first_name ?? ''} ${client.last_name ?? ''}`.trim() : '') || t.guest_name || 'A walk-in'
+    const how = t.method === 'phone_link' ? 'on their phone' : 'by card in the Stripe app'
+    const { error } = await admin.from('notifications').insert({
+      user_id: t.created_by,
+      type: 'order' as const,
+      title: `Paid: ${formatMoney(t.amount_cents)}`,
+      body: `${who} paid ${how}. The sale is complete.`,
+      link: '/dashboard/orders',
+    })
+    if (error) throw new Error(error.message)
+  } catch (err) {
+    void logError('till-ticket', err, { step: 'notify_ticket_paid', ticket_id: ticketId })
+  }
+}
+
 export type MatchOutcome =
   | { outcome: 'settled'; ticketId: number }
   | { outcome: 'parked'; isNew: boolean; reason: UnmatchedReason }
@@ -316,7 +351,10 @@ export async function matchOrParkCardPayment(admin: Admin, p: CardPayment): Prom
         }),
         `settle till ticket ${c.id}`
       )
-      if (settled) return { outcome: 'settled', ticketId: c.id }
+      if (settled) {
+        await notifyTicketPaid(admin, c.id)
+        return { outcome: 'settled', ticketId: c.id }
+      }
     }
     // Every one was taken a moment ago by another payment of the same amount.
     const last = candidates[candidates.length - 1]
