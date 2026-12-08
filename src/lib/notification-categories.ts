@@ -7,7 +7,8 @@ import type { NotificationCategory } from '@/types/database'
  * in 098) and whether it is sent (the same migration's trigger). This list is
  * the words for each kind and the default the database applies when a person
  * has not chosen. Keep `defaultOn` in step with
- * notification_default_enabled(): off for low stock, on for everything else.
+ * notification_default_enabled(): off for low stock and stock changes (099), on for
+ * everything else.
  */
 export type NotificationCategoryInfo = {
   id: NotificationCategory
@@ -58,7 +59,7 @@ export const NOTIFICATION_CATEGORIES: readonly NotificationCategoryInfo[] = [
     label: 'Stock changes',
     description: 'Someone adjusted stock, saved a count or checked in a delivery.',
     example: 'Stock count saved by Mona',
-    defaultOn: true,
+    defaultOn: false,
   },
   {
     id: 'low_stock',
