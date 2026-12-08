@@ -339,7 +339,7 @@ function Till({
     | 'venmo'
     | 'cashapp'
     | 'other'
-  >(METHODS.find((m) => m === draft?.method) ?? 'card')
+  >(METHODS.find((m) => m === draft?.method) ?? 'phone_link')
   // A sale rung up to be paid through Stripe (090), waiting for the webhook.
   // The receipt it will become is built now, from the sale's response, and
   // shown once the ticket reads paid.
@@ -458,7 +458,7 @@ function Till({
   // The keypad's digits, read as cents: "1250" is $12.50 — the card-terminal
   // way, so nobody ever types a decimal point.
   const [customAmount, setCustomAmount] = useState(draft?.customAmount ?? '')
-  const [customTaxable, setCustomTaxable] = useState(draft?.customTaxable ?? false)
+  const [customTaxable, setCustomTaxable] = useState(draft?.customTaxable ?? true)
   // What the picked client still owes, and which of it this payment settles.
   const [balances, setBalances] = useState<OpenBalance[]>([])
   // The picked client's live membership, for the Services preview. The sale
@@ -977,7 +977,8 @@ function Till({
     setServiceLines([])
     setCustomAmount('')
     setCustomDesc('')
-    setCustomTaxable(false)
+    // Sales tax starts ticked on a typed-in amount; staff untick it for a service.
+    setCustomTaxable(true)
     setDiscount('')
   }
 
@@ -1688,7 +1689,8 @@ function Till({
                 <span>
                   Charge sales tax
                   <span className="block text-xs text-[var(--color-muted)]">
-                    Tick only if the extras are products. Visit balances and services are never taxed.
+                    On by default. Untick it when this amount is for a service. Visit balances and
+                    services are never taxed.
                   </span>
                 </span>
               </label>
