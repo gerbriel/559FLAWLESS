@@ -4,7 +4,7 @@ import { QtyWheel } from '@/components/ui/qty-wheel'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { X, Plus, Trash2 } from 'lucide-react'
+import { X, Plus, Trash2, Camera } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Modal } from '@/components/ui/modal'
@@ -12,6 +12,7 @@ import { Field, Input, Select, Textarea } from '@/components/ui/field'
 import { ImageField, ImageGalleryField } from '@/components/shared/ImageField'
 import { describe, productBlockers, productSaleCount } from '@/lib/catalog-delete'
 import { BarcodeField } from './BarcodeField'
+import { BarcodeCameraScanner } from './BarcodeCameraScanner'
 import { normalizeBarcode, isValidGtin, notProductBarcodeMessage, readBarcode, shelfLabel } from '@/types/barcode'
 import { findBarcodeHolders, sameSideBarcodeMessage, SHARED_CODE_REFUSED } from '@/lib/barcode-holders'
 import { useCounterpartBarcode } from './useCounterpartBarcode'
@@ -233,6 +234,7 @@ function NewProduct({
   const [name, setName] = useState('')
   const [sku, setSku] = useState('')
   const [barcode, setBarcode] = useState('')
+  const [scanning, setScanning] = useState(false)
   const [brandId, setBrandId] = useState('')
   const [categoryId, setCategoryId] = useState('')
   const [productLine, setProductLine] = useState('')
@@ -532,18 +534,41 @@ function NewProduct({
           <Field
             label="Barcode"
             htmlFor="np_barcode"
-            hint="Optional. Scan it with the field focused, or type the digits under the bars."
+            hint="Optional. Scan it with the camera or a scanner, or type the digits under the bars."
           >
-            <Input
-              id="np_barcode"
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={20}
-              value={barcode}
-              onChange={(e) => setBarcode(e.target.value)}
-              placeholder="0123456789012"
-            />
+            <div className="flex items-stretch gap-2" data-barcode-capture>
+              <Input
+                id="np_barcode"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={20}
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+                // A handheld scanner ends with Enter, which would otherwise
+                // submit a half-filled product.
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.preventDefault()
+                }}
+                placeholder="0123456789012"
+                className="min-w-0 flex-1"
+              />
+              <Button type="button" variant="subtle" onClick={() => setScanning(true)} className="shrink-0">
+                <Camera className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+                Scan
+              </Button>
+            </div>
           </Field>
+
+          {scanning && (
+            <BarcodeCameraScanner
+              title={name.trim() ? `Scan ${name.trim()}` : 'Scan the barcode'}
+              onClose={() => setScanning(false)}
+              onDetect={(scanned) => {
+                setBarcode(scanned)
+                setScanning(false)
+              }}
+            />
+          )}
 
           {counterpart && barcode.trim() === '' && (
             <button
