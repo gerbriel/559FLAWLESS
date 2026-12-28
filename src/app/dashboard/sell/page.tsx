@@ -7,7 +7,12 @@ import { loadTillData } from '@/lib/till-data'
 
 export const dynamic = 'force-dynamic'
 
-export default async function SellPage() {
+export default async function SellPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ record?: string }>
+}) {
+  const recordId = Number((await searchParams).record) || null
   const supabase = await createClient()
   const {
     data: { user },
@@ -55,6 +60,7 @@ export default async function SellPage() {
         canDiscount={isManager((profile?.role ?? 'provider') as UserRole)}
         timeZone={till.timeZone}
         toRecord={till.toRecord}
+        recordId={recordId}
       />
     </div>
   )

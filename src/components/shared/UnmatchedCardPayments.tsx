@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonLink } from '@/components/ui/button'
 import { Select } from '@/components/ui/field'
 import { Panel } from '@/components/ui/dashboard'
 import { createClient } from '@/lib/supabase/client'
@@ -99,8 +99,8 @@ export function UnmatchedCardPayments({
     <Panel className="mt-8 p-5">
       <h2 className="label-caps">Card payments not matched to a sale</h2>
       <p className="mt-1 max-w-prose text-xs text-[var(--color-muted)]">
-        Taken in the Stripe app, but Stripe could not say which till sale they were for. Match each
-        one to the sale waiting for the same amount.
+        Taken in the Stripe app, with no sale written for them yet. Record what each one was for, or
+        match it to a sale already waiting for the same amount.
       </p>
       <ul className="mt-4 divide-y divide-[var(--color-border)]">
         {rows.map((row) => {
@@ -140,9 +140,12 @@ export function UnmatchedCardPayments({
                     Match
                   </Button>
                 </>
-              ) : row.kind === 'payment' ? (
-                <span className="text-xs text-[var(--color-muted)]">No sale waiting for this amount</span>
               ) : null}
+              {row.kind === 'payment' && (
+                <ButtonLink href={`/dashboard/sell?record=${row.id}`} variant="subtle">
+                  Record this sale
+                </ButtonLink>
+              )}
               {canDismiss && (
                 <Button variant="subtle" disabled={busy !== null} onClick={() => void dismiss(row)}>
                   Dismiss

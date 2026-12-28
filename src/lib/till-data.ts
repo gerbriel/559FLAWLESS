@@ -8,8 +8,6 @@ import type {
   SellableService,
 } from '@/components/shared/PointOfSale'
 import type { CardPaymentToRecord } from '@/components/shared/CardPaymentsToRecord'
-import { addMinutes, requestNow } from '@/lib/time'
-import { CARD_PAYMENTS_TO_RECORD_DAYS } from '@/lib/till-ticket'
 import { studioTimeZone } from '@/lib/csv/export'
 
 /** Fresno County's combined rate, unless the studio has set its own. */
@@ -87,9 +85,10 @@ export async function loadTillData(supabase: SupabaseClient<Database>): Promise<
       .eq('kind', 'payment')
       .is('matched_ticket_id', null)
       .is('dismissed_at', null)
-      .gte('paid_at', addMinutes(new Date(requestNow()), -CARD_PAYMENTS_TO_RECORD_DAYS * 24 * 60).toISOString())
+      // Every one still open, however old: the same list Orders shows. The
+      // panel folds all but the newest few away.
       .order('paid_at', { ascending: false })
-      .limit(20),
+      .limit(50),
     // The studio's zone (the first location's), for the times shown.
     studioTimeZone(supabase),
   ])

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { RefreshCw } from 'lucide-react'
+import { ChevronDown, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Panel } from '@/components/ui/dashboard'
 import { cn, formatMoney } from '@/lib/utils'
@@ -67,7 +67,12 @@ async function askStripe(): Promise<SyncResult> {
  * when this browser last asked more than ten minutes ago.
  *
  * With nothing to record it is one quiet line and the button.
+ *
+ * Only the newest few are listed until someone asks for the rest, so a
+ * backlog does not push the till off the screen.
  */
+const SHOWN_FOLDED = 3
+
 export function CardPaymentsToRecord({
   rows,
   recordingId,
@@ -84,6 +89,13 @@ export function CardPaymentsToRecord({
 }) {
   const router = useRouter()
   const [checking, setChecking] = useState(false)
+  const [showAll, setShowAll] = useState(false)
+  const hidden = Math.max(0, rows.length - SHOWN_FOLDED)
+  // The one being recorded is always on screen, wherever it sits in the list.
+  const shown =
+    showAll || hidden === 0
+      ? rows
+      : rows.filter((row, i) => i < SHOWN_FOLDED || row.id === recordingId)
 
   /** Tell the desk what a check found, and show it. */
   function report(found: number, quiet: boolean) {
@@ -168,7 +180,7 @@ export function CardPaymentsToRecord({
       </div>
 
       <ul className="mt-4 divide-y divide-[var(--color-border)]">
-        {rows.map((row) => {
+        {shown.map((row) => {
           const on = recordingId === row.id
           return (
             <li key={row.id} className="flex flex-wrap items-center gap-x-5 gap-y-2 py-3">
@@ -190,6 +202,22 @@ export function CardPaymentsToRecord({
           )
         })}
       </ul>
+
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowAll((v) => !v)}
+          aria-expanded={showAll}
+          className="label-caps mt-2 flex min-h-11 w-full items-center justify-center gap-2 border-t border-[var(--color-border)] pt-3 text-[var(--color-muted)] hover:text-[var(--color-accent)]"
+        >
+          {showAll ? 'Show fewer' : `Show all ${rows.length}`}
+          <ChevronDown
+            className={cn('h-4 w-4 transition-transform', showAll && 'rotate-180')}
+            strokeWidth={1.75}
+            aria-hidden
+          />
+        </button>
+      )}
     </Panel>
   )
 }

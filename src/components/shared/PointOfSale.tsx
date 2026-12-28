@@ -277,6 +277,7 @@ function Till({
   services,
   canDiscount = false,
   toRecord = [],
+  recordId = null,
   timeZone = STUDIO_TZ,
   fixedClient,
   restoreDraft = false,
@@ -299,6 +300,8 @@ function Till({
    * (094), listed above the till to be recorded. Absent = none.
    */
   toRecord?: CardPaymentToRecord[]
+  /** A card payment to start recording straight away (the link from Orders). */
+  recordId?: number | null
   /** The studio's zone, for the times on the payments to record. */
   timeZone?: string
   /**
@@ -390,7 +393,9 @@ function Till({
   // Recording a sale for a card payment already taken in the Stripe app
   // (094). Paid by is locked to it, and the sale is taken only when the
   // server's price for it equals the charge to the cent.
-  const [recordingPick, setRecording] = useState<CardPaymentToRecord | null>(null)
+  const [recordingPick, setRecording] = useState<CardPaymentToRecord | null>(
+    () => toRecord.find((r) => r.id === recordId) ?? null
+  )
   // Recorded or dismissed elsewhere (the list refreshed without it): let go.
   const recording =
     recordingPick && toRecord.some((r) => r.id === recordingPick.id) ? recordingPick : null
