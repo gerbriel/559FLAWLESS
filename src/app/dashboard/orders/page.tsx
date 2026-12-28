@@ -1,5 +1,5 @@
-import Link from 'next/link'
-import { AlertTriangle, Globe, Package, PenLine, Scissors, Store } from 'lucide-react'
+import { ButtonLink } from '@/components/ui/button'
+import { AlertTriangle, ChevronDown, Globe, Package, PenLine, Scissors, Store } from 'lucide-react'
 import { createClient } from '@/lib/supabase/server'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState, PageHeader, StatTile } from '@/components/ui/dashboard'
@@ -25,6 +25,7 @@ import {
 
 import { AwaitingSaleActions } from '@/components/shared/AwaitingSaleActions'
 import { RefundSale } from '@/components/shared/RefundSale'
+import { ExpandAllSales } from './ExpandAllSales'
 import { DeleteCancelledOrder } from '@/components/shared/DeleteCancelledOrder'
 export const dynamic = 'force-dynamic'
 
@@ -517,6 +518,10 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
         {visible.length === 0 ? (
           <EmptyState title={emptyCopy[active]} />
         ) : (
+          <>
+          <div className="mb-2 flex justify-end">
+            <ExpandAllSales />
+          </div>
           <ul className="divide-y divide-[var(--color-border)] border-y border-[var(--color-border)]">
             {visible.map((s) => (
               <SaleRow
@@ -527,6 +532,7 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
               />
             ))}
           </ul>
+          </>
         )}
       </div>
     </div>
@@ -604,168 +610,217 @@ function SaleRow({
   canDelete: boolean
 }) {
   const outcome = s.visit ? OUTCOME[s.visit.status as AppointmentStatus] : null
+  // One line for the closed row: what was sold, in the order it reads.
+  const brief = [
+    ...s.services,
+    ...s.products.map((p) => `${p.name} ×${p.qty}`),
+    ...s.custom.map((c) => c.description || 'Custom amount'),
+  ].join(', ')
+  const deletable = canDelete ? s.orders.filter((o) => o.status === 'cancelled' && o.taken === 0) : []
+  const refundable = canDelete && s.cardPayments.length > 0
   return (
-    <li className="flex flex-wrap items-start gap-x-6 gap-y-3 py-5">
-      <span className="label-caps w-36 shrink-0 pt-1 text-[var(--color-muted)]">
-        {formatDateTimeInTimeZone(new Date(s.at), STUDIO_TZ)}
-      </span>
+    <li className="py-1">
+      {/* Closed, a row is a summary and nothing on it can change the sale.
+          Everything that can (a refund above all) is one deliberate click
+          further in. Native details: it opens without any script. */}
+      <details data-sale className="group">
+        <summary className="flex cursor-pointer list-none flex-wrap items-start gap-x-6 gap-y-3 py-4 hover:bg-[var(--color-surface)] [&::-webkit-details-marker]:hidden">
+          <span className="label-caps w-36 shrink-0 pt-1 text-[var(--color-muted)]">
+            {formatDateTimeInTimeZone(new Date(s.at), STUDIO_TZ)}
+          </span>
 
-      <div className="min-w-0 flex-1 basis-64">
-        <p>
-          {s.appointmentId ? (
-            <Link href={`/dashboard/appointments/${s.appointmentId}`} className="hover:text-[var(--color-accent)]">
+          <span className="block min-w-0 flex-1 basis-64">
+            <span className="block">
               {s.who}
-            </Link>
-          ) : (
-            s.who
-          )}
-          {s.orders.map((o) => (
-            <span key={o.id} className="ml-2 text-xs text-[var(--color-muted)]">
-              {o.order_number ?? `#${o.id}`}
-            </span>
-          ))}
-        </p>
-
-        <dl className="mt-1.5 space-y-0.5 text-sm text-[var(--color-muted)]">
-          {s.services.length > 0 && (
-            <div className="flex gap-2">
-              <dt className="flex shrink-0 items-center gap-1.5">
-                <Scissors className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
-                <span className="sr-only">Services</span>
-              </dt>
-              <dd className="min-w-0">{s.services.join(' + ')}</dd>
-            </div>
-          )}
-          {s.products.length > 0 && (
-            <div className="flex gap-2">
-              <dt className="flex shrink-0 items-center gap-1.5">
-                <Package className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
-                <span className="sr-only">Products</span>
-              </dt>
-              <dd className="min-w-0">{s.products.map((p) => `${p.name} ×${p.qty}`).join(', ')}</dd>
-            </div>
-          )}
-          {s.custom.map((c, i) => (
-            <div key={i} className="flex gap-2">
-              <dt className="flex shrink-0 items-center gap-1.5">
-                <PenLine className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
-                <span>Custom amount</span>
-              </dt>
-              <dd className="min-w-0">
-                <span className="tabular-nums">{formatMoney(c.cents)}</span>
-                {c.description && <span>: {c.description}</span>}
-              </dd>
-            </div>
-          ))}
-        </dl>
-
-        {/* What came off, so a member perk or a deal can be checked after the
-            sale. The deal's own cut is deal_discount_cents (068/086); anything
-            above it on the same order is a manager's manual discount. */}
-        {s.orders.map((o) => {
-          const deal = o.discount_source ? o.deal_discount_cents || o.discount_cents : 0
-          const manual = Math.max(o.discount_cents - deal, 0)
-          if (deal <= 0 && manual <= 0) return null
-          const dealLabel =
-            o.discount_source === 'membership'
-              ? 'Member perk'
-              : o.discount_source === 'multibuy'
-                ? 'Multibuy deal'
-                : o.discount_source === 'coupon'
-                  ? `Promo code${o.promo_code ? ` ${o.promo_code}` : ''}`
-                  : 'Deal'
-          return (
-            <p key={`d${o.id}`} className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-[var(--color-muted)]">
-              {deal > 0 && (
-                <span className="text-emerald-800 dark:text-emerald-400">
-                  {dealLabel} &minus;{formatMoney(deal)}
+              {s.orders.map((o) => (
+                <span key={o.id} className="ml-2 text-xs text-[var(--color-muted)]">
+                  {o.order_number ?? `#${o.id}`}
                 </span>
-              )}
-              {manual > 0 && <span>Discount &minus;{formatMoney(manual)}</span>}
-            </p>
-          )
-        })}
+              ))}
+            </span>
+            {brief && (
+              <span className="mt-1 block truncate text-sm text-[var(--color-muted)] group-open:hidden">
+                {brief}
+              </span>
+            )}
+            {s.refunded > 0 && (
+              <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+                Refunded {formatMoney(s.refunded)}
+              </span>
+            )}
+          </span>
 
-        {s.tip > 0 && (
-          <p className="mt-1.5 text-xs text-[var(--color-muted)]">
-            Tip {formatMoney(s.tip)}, on top of the total
-          </p>
-        )}
-
-        {s.refunded > 0 && (
-          <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-400">
-            Refunded {formatMoney(s.refunded)}
-          </p>
-        )}
-
-        {canDelete && s.cardPayments.length > 0 && (
-          <div className="mt-2">
-            <RefundSale payments={s.cardPayments} />
-          </div>
-        )}
-
-        {canDelete &&
-          s.orders
-            .filter((o) => o.status === 'cancelled' && o.taken === 0)
-            .map((o) => (
-              <DeleteCancelledOrder key={`x${o.id}`} orderId={o.id} label={o.order_number ?? `#${o.id}`} />
-            ))}
-
-        {s.awaitingCard && s.ticket && (
-          <AwaitingSaleActions ticketId={s.ticket.id} checkoutUrl={s.ticket.url} />
-        )}
-
-        {s.paidWith.length > 0 && (
-          <p className="mt-1.5 text-xs text-[var(--color-muted)]">Paid by {s.paidWith.join(', ')}</p>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        {outcome && <Badge tone={outcome.tone}>{outcome.label}</Badge>}
-        {s.visit && s.visit.deposit_cents > 0 && (
-          <Badge tone={s.visit.deposit_status === 'paid' ? 'success' : 'warning'}>
-            Deposit {s.visit.deposit_status}
-          </Badge>
-        )}
-        {s.orders.map((o) => (
-          <span key={o.id} className="contents">
-            {o.channel === 'online' && (
-              <Badge tone="neutral">
-                <Globe className="h-3 w-3" strokeWidth={2} aria-hidden />
-                Online
+          <span className="flex flex-wrap items-center gap-2">
+            {outcome && <Badge tone={outcome.tone}>{outcome.label}</Badge>}
+            {s.visit && s.visit.deposit_cents > 0 && (
+              <Badge tone={s.visit.deposit_status === 'paid' ? 'success' : 'warning'}>
+                Deposit {s.visit.deposit_status}
               </Badge>
             )}
-            {(o.channel === 'online' || o.status !== 'completed') && (
-              <Badge tone={orderTone(o.status)}>{o.status.replaceAll('_', ' ')}</Badge>
+            {s.orders.map((o) => (
+              <span key={o.id} className="contents">
+                {o.channel === 'online' && (
+                  <Badge tone="neutral">
+                    <Globe className="h-3 w-3" strokeWidth={2} aria-hidden />
+                    Online
+                  </Badge>
+                )}
+                {(o.channel === 'online' || o.status !== 'completed') && (
+                  <Badge tone={orderTone(o.status)}>{o.status.replaceAll('_', ' ')}</Badge>
+                )}
+              </span>
+            ))}
+            {s.orders.length > 0 && s.orders.every((o) => o.channel === 'in_store') && !s.visit && (
+              <Badge tone="accent">
+                <Store className="h-3 w-3" strokeWidth={2} aria-hidden />
+                In studio
+              </Badge>
+            )}
+            {s.awaitingCard && <Badge tone="accent">Awaiting card payment</Badge>}
+            {s.balance === 0 && s.total > 0 && s.taken >= s.total && <Badge tone="success">Paid in full</Badge>}
+          </span>
+
+          <span className="w-28 text-right tabular-nums">
+            {formatMoney(s.total)}
+            {s.balance > 0 && (
+              <span className="block text-xs text-amber-700 dark:text-amber-400">
+                {formatMoney(s.balance)} due
+              </span>
+            )}
+            {s.balance > 0 && s.taken > 0 && (
+              <span className="block text-xs text-[var(--color-muted)]">{formatMoney(s.taken)} taken</span>
             )}
           </span>
-        ))}
-        {s.orders.length > 0 && s.orders.every((o) => o.channel === 'in_store') && !s.visit && (
-          <Badge tone="accent">
-            <Store className="h-3 w-3" strokeWidth={2} aria-hidden />
-            In studio
-          </Badge>
-        )}
-        {s.awaitingCard && <Badge tone="accent">Awaiting card payment</Badge>}
-        {s.balance === 0 && s.total > 0 && s.taken >= s.total && <Badge tone="success">Paid in full</Badge>}
-      </div>
 
-      <span className="w-28 text-right tabular-nums">
-        {formatMoney(s.total)}
-        {s.balance > 0 && (
-          <span className="block text-xs text-amber-700 dark:text-amber-400">
-            {formatMoney(s.balance)} due
-          </span>
-        )}
-        {s.balance > 0 && s.taken > 0 && (
-          <span className="block text-xs text-[var(--color-muted)]">{formatMoney(s.taken)} taken</span>
-        )}
-      </span>
+          <ChevronDown
+            className="mt-1 h-4 w-4 shrink-0 text-[var(--color-muted)] transition-transform group-open:rotate-180"
+            strokeWidth={1.75}
+            aria-hidden
+          />
+        </summary>
+
+        <div className="pb-5 sm:pl-42">
+          <dl className="space-y-0.5 text-sm text-[var(--color-muted)]">
+            {s.services.length > 0 && (
+              <div className="flex gap-2">
+                <dt className="flex shrink-0 items-center gap-1.5">
+                  <Scissors className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
+                  <span className="sr-only">Services</span>
+                </dt>
+                <dd className="min-w-0">{s.services.join(' + ')}</dd>
+              </div>
+            )}
+            {s.products.length > 0 && (
+              <div className="flex gap-2">
+                <dt className="flex shrink-0 items-center gap-1.5">
+                  <Package className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
+                  <span className="sr-only">Products</span>
+                </dt>
+                <dd className="min-w-0">{s.products.map((p) => `${p.name} ×${p.qty}`).join(', ')}</dd>
+              </div>
+            )}
+            {s.custom.map((c, i) => (
+              <div key={i} className="flex gap-2">
+                <dt className="flex shrink-0 items-center gap-1.5">
+                  <PenLine className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
+                  <span>Custom amount</span>
+                </dt>
+                <dd className="min-w-0">
+                  <span className="tabular-nums">{formatMoney(c.cents)}</span>
+                  {c.description && <span>: {c.description}</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          {/* What came off, so a member perk or a deal can be checked after the
+              sale. The deal's own cut is deal_discount_cents (068/086); anything
+              above it on the same order is a manager's manual discount. */}
+          {s.orders.map((o) => {
+            const deal = o.discount_source ? o.deal_discount_cents || o.discount_cents : 0
+            const manual = Math.max(o.discount_cents - deal, 0)
+            if (deal <= 0 && manual <= 0) return null
+            const dealLabel =
+              o.discount_source === 'membership'
+                ? 'Member perk'
+                : o.discount_source === 'multibuy'
+                  ? 'Multibuy deal'
+                  : o.discount_source === 'coupon'
+                    ? `Promo code${o.promo_code ? ` ${o.promo_code}` : ''}`
+                    : 'Deal'
+            return (
+              <p key={`d${o.id}`} className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-[var(--color-muted)]">
+                {deal > 0 && (
+                  <span className="text-emerald-800 dark:text-emerald-400">
+                    {dealLabel} &minus;{formatMoney(deal)}
+                  </span>
+                )}
+                {manual > 0 && <span>Discount &minus;{formatMoney(manual)}</span>}
+              </p>
+            )
+          })}
+
+          {/* The money, line by line. */}
+          <dl className="mt-3 max-w-xs space-y-0.5 text-sm">
+            <div className="flex justify-between gap-6">
+              <dt className="text-[var(--color-muted)]">Total</dt>
+              <dd className="tabular-nums">{formatMoney(s.total)}</dd>
+            </div>
+            <div className="flex justify-between gap-6">
+              <dt className="text-[var(--color-muted)]">Taken</dt>
+              <dd className="tabular-nums">{formatMoney(s.taken)}</dd>
+            </div>
+            {s.balance > 0 && (
+              <div className="flex justify-between gap-6">
+                <dt className="text-[var(--color-muted)]">Still due</dt>
+                <dd className="tabular-nums text-amber-700 dark:text-amber-400">{formatMoney(s.balance)}</dd>
+              </div>
+            )}
+            {s.tip > 0 && (
+              <div className="flex justify-between gap-6">
+                <dt className="text-[var(--color-muted)]">Tip, on top of the total</dt>
+                <dd className="tabular-nums">{formatMoney(s.tip)}</dd>
+              </div>
+            )}
+            {s.refunded > 0 && (
+              <div className="flex justify-between gap-6">
+                <dt className="text-[var(--color-muted)]">Refunded</dt>
+                <dd className="tabular-nums text-amber-700 dark:text-amber-400">
+                  &minus;{formatMoney(s.refunded)}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {s.paidWith.length > 0 && (
+            <p className="mt-2 text-xs text-[var(--color-muted)]">Paid by {s.paidWith.join(', ')}</p>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            {s.appointmentId && (
+              <ButtonLink href={`/dashboard/appointments/${s.appointmentId}`} variant="subtle" size="sm">
+                Open the visit
+              </ButtonLink>
+            )}
+            {deletable.map((o) => (
+              <DeleteCancelledOrder key={`x${o.id}`} orderId={o.id} label={o.order_number ?? `#${o.id}`} />
+            ))}
+            {refundable && <RefundSale payments={s.cardPayments} />}
+          </div>
+        </div>
+      </details>
+
+      {/* Work waiting on this sale stays in view whether or not it is open. */}
+      {s.awaitingCard && s.ticket && (
+        <div className="pb-4 sm:pl-42">
+          <AwaitingSaleActions ticketId={s.ticket.id} checkoutUrl={s.ticket.url} />
+        </div>
+      )}
 
       {s.orders
         .filter((o) => o.toShip)
         .map((o) => (
-          <div key={`ship${o.id}`} className="flex w-full flex-wrap items-center gap-3 sm:pl-42">
+          <div key={`ship${o.id}`} className="flex w-full flex-wrap items-center gap-3 pb-4 sm:pl-42">
             <Badge tone="neutral">{o.fulfillment === 'pickup' ? 'Pickup' : 'Ship'}</Badge>
             <OrderStatusControl orderId={o.id} status={o.status as OrderStatus} fulfillment={o.fulfillment} />
           </div>
@@ -774,7 +829,7 @@ function SaleRow({
       {s.orders
         .filter((o) => o.openCents > 0)
         .map((o) => (
-          <div key={`open${o.id}`} className="flex w-full flex-wrap items-center gap-3 sm:pl-42">
+          <div key={`open${o.id}`} className="flex w-full flex-wrap items-center gap-3 pb-4 sm:pl-42">
             <Badge tone="warning">{formatMoney(o.openCents)} not itemised</Badge>
             <ItemizeOrder orderId={o.id} openCents={o.openCents} options={itemizeOptions} />
           </div>
