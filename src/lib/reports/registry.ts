@@ -38,6 +38,7 @@ interface RegistryEntry {
 
 const ENTRIES: Record<string, RegistryEntry> = {
   // ── Money ──────────────────────────────────────────────────
+  'profit-loss': { group: 'money', load: () => import('./profit-loss').then((m) => m.profitLossReport) },
   sales: { group: 'money', load: () => import('./sales').then((m) => m.salesReport) },
   'sales-tax': { group: 'money', load: () => import('./sales-tax').then((m) => m.salesTaxReport) },
   'transaction-detail': { group: 'money', load: () => import('./transaction-detail').then((m) => m.transactionDetailReport) },

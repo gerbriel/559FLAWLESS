@@ -13,6 +13,7 @@ import {
   Circle,
   FileBarChart,
   FileSignature,
+  HandCoins,
   LayoutDashboard,
   LayoutGrid,
   Megaphone,
@@ -283,6 +284,12 @@ const TREE: NavEntry[] = [
         href: '/dashboard/orders',
         label: 'Orders',
         icon: ShoppingBag,
+        visible: (r) => isFrontDesk(r),
+      },
+      {
+        href: '/dashboard/tips',
+        label: 'Tips',
+        icon: HandCoins,
         visible: (r) => isFrontDesk(r),
       },
       {

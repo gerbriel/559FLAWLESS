@@ -733,6 +733,18 @@ export async function POST(request: NextRequest) {
             `mark deposit refunded for ${intentId}`
           )
 
+          // A tip that rode on this card payment (100) goes back with it when
+          // the whole charge is refunded: the provider did not keep it. A part
+          // refund does not say which part it was, so the tip stays for a
+          // manager to remove on the Tips screen if it was the tip going back.
+          // Deleting twice is harmless, so a retried event needs no check.
+          if (stillHeld <= 0) {
+            must(
+              await admin.from('tips').delete().eq('stripe_payment_intent_id', intentId),
+              `remove tip for refunded ${intentId}`
+            )
+          }
+
           // A membership period paid by this intent (078 pay-once, or a
           // renewing invoice since 083) is marked refunded too. The membership
           // itself is left as it is: whether a refund also ends it is a
