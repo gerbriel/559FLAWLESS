@@ -778,6 +778,25 @@ export async function POST(request: NextRequest) {
                   .eq('status', 'succeeded'),
                 `find payments for ${intentId}`
               )
+          // A refund issued from the app says what it was for (part_key,
+          // `o:<order>` or `a:<visit>`): that beats the guess below.
+          const named = (partKey: string | null | undefined) => {
+            if (!partKey) return null
+            if (partKey.startsWith('o:')) {
+              const orderId = Number(partKey.slice(2))
+              const row = (paidRows ?? []).find((r) => r.order_id === orderId)
+              return row ? { appointment_id: null, order_id: orderId, client_id: row.client_id } : null
+            }
+            if (partKey.startsWith('a:')) {
+              const visitId = partKey.slice(2)
+              if (refunded && refunded.id === visitId) {
+                return { appointment_id: visitId, order_id: null, client_id: refunded.client_id }
+              }
+              const row = (paidRows ?? []).find((r) => r.appointment_id === visitId && r.order_id === null)
+              return row ? { appointment_id: visitId, order_id: null, client_id: row.client_id } : null
+            }
+            return null
+          }
           const attribute = (cents: number) => {
             if (refunded) return { appointment_id: refunded.id, order_id: null, client_id: refunded.client_id }
             const rows = paidRows ?? []
@@ -804,8 +823,12 @@ export async function POST(request: NextRequest) {
             charge.refunds?.data && charge.refunds.data.length > 0
               ? charge.refunds.data
               : (await getStripe().refunds.list({ charge: charge.id, limit: 100 })).data
+          // A refund the app marked as a tip going back (100) is not on the
+          // ledger: the tip never was, and the refund route took it off the
+          // tips book.
           const live = listed
             .filter((r) => r.status !== 'failed' && r.status !== 'canceled')
+            .filter((r) => r.metadata?.part !== 'tip')
             .sort((x, y) => x.created - y.created)
           const { data: existing } = must(
             await admin
@@ -821,12 +844,16 @@ export async function POST(request: NextRequest) {
           const toWrite: { refundId: string | null; cents: number }[] = []
           if (legacy) {
             const recorded = -(existing ?? []).reduce((n, r) => n + r.amount_cents, 0)
-            const missing = (charge.amount_refunded ?? 0) - recorded
+            // Tip refunds never go on the ledger, so they are not "missing".
+            const tipBack = listed
+              .filter((r) => r.status !== 'failed' && r.status !== 'canceled' && r.metadata?.part === 'tip')
+              .reduce((n, r) => n + r.amount, 0)
+            const missing = (charge.amount_refunded ?? 0) - tipBack - recorded
             const newest = [...live].reverse().find((r) => !seen.has(r.id))
             if (missing > 0) toWrite.push({ refundId: newest?.id ?? null, cents: missing })
           } else if (live.length > 0) {
             for (const r of live) if (!seen.has(r.id)) toWrite.push({ refundId: r.id, cents: r.amount })
-          } else if ((existing ?? []).length === 0 && (charge.amount_refunded ?? 0) > 0) {
+          } else if (listed.length === 0 && (existing ?? []).length === 0 && (charge.amount_refunded ?? 0) > 0) {
             // Stripe listed no refund objects: the old behaviour, one row.
             toWrite.push({ refundId: null, cents: charge.amount_refunded })
           }
@@ -836,7 +863,7 @@ export async function POST(request: NextRequest) {
               amount_cents: -w.cents,
               method: 'card',
               kind: 'refund',
-              ...attribute(w.cents),
+              ...(named(live.find((r) => r.id === w.refundId)?.metadata?.part_key) ?? attribute(w.cents)),
               stripe_payment_intent_id: intentId,
               stripe_charge_id: charge.id,
               stripe_refund_id: w.refundId,

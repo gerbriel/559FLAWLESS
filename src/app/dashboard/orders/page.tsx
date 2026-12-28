@@ -24,6 +24,7 @@ import {
 } from '@/components/shared/UnmatchedCardPayments'
 
 import { AwaitingSaleActions } from '@/components/shared/AwaitingSaleActions'
+import { RefundSale } from '@/components/shared/RefundSale'
 import { DeleteCancelledOrder } from '@/components/shared/DeleteCancelledOrder'
 export const dynamic = 'force-dynamic'
 
@@ -190,6 +191,8 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
       .from('payments')
       .select('amount_cents, order_id, appointment_id, status, method, stripe_payment_intent_id')
       .eq('status', 'succeeded')
+      // Newest first, so the cap drops the oldest rather than an arbitrary few.
+      .order('created_at', { ascending: false })
       .limit(2000),
   ])
 
@@ -205,8 +208,21 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
     set.add(label)
     map.set(key, set)
   }
+  // Card payments by what they paid for, so a manager can refund one from
+  // its sale: intent to cents, per order and per visit.
+  const cardByOrder = new Map<number, Map<string, number>>()
+  const cardByAppointment = new Map<string, Map<string, number>>()
+  const addCard = <K,>(map: Map<K, Map<string, number>>, key: K, intent: string, cents: number) => {
+    const inner = map.get(key) ?? new Map<string, number>()
+    inner.set(intent, (inner.get(intent) ?? 0) + cents)
+    map.set(key, inner)
+  }
   for (const p of payments ?? []) {
     const how = p.stripe_payment_intent_id ? STRIPE_CARD : (METHOD_LABEL[p.method] ?? p.method)
+    if (p.stripe_payment_intent_id) {
+      if (p.order_id) addCard(cardByOrder, p.order_id, p.stripe_payment_intent_id, p.amount_cents)
+      else if (p.appointment_id) addCard(cardByAppointment, p.appointment_id, p.stripe_payment_intent_id, p.amount_cents)
+    }
     if (p.order_id) {
       paidByOrder.set(p.order_id, (paidByOrder.get(p.order_id) ?? 0) + p.amount_cents)
       addMethod(methodsByOrder, p.order_id, how)
@@ -307,7 +323,28 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
       tipByAppointment.set(t.appointment_id, (tipByAppointment.get(t.appointment_id) ?? 0) + t.amount_cents)
   }
 
+  // What has gone back. Refund rows are negative and filed as 'refunded', so
+  // the takings above never saw them.
+  const { data: refundRows } = await supabase
+    .from('payments')
+    .select('amount_cents, order_id, appointment_id')
+    .eq('kind', 'refund')
+    .order('created_at', { ascending: false })
+    .limit(2000)
+  const refundedByOrder = new Map<number, number>()
+  const refundedByAppointment = new Map<string, number>()
+  for (const r of refundRows ?? []) {
+    if (r.order_id) refundedByOrder.set(r.order_id, (refundedByOrder.get(r.order_id) ?? 0) - r.amount_cents)
+    else if (r.appointment_id)
+      refundedByAppointment.set(r.appointment_id, (refundedByAppointment.get(r.appointment_id) ?? 0) - r.amount_cents)
+  }
+
   const toSale = (visit: AppointmentRow | null, linked: OrderRow[]): Sale => {
+    const card = new Map<string, number>()
+    const addAll = (m: Map<string, number> | undefined) =>
+      m?.forEach((cents, intent) => card.set(intent, (card.get(intent) ?? 0) + cents))
+    if (visit) addAll(cardByAppointment.get(visit.id))
+    for (const o of linked) addAll(cardByOrder.get(o.id))
     const services = [...(visit?.services ?? [])]
     const products: { name: string; qty: number }[] = []
     const custom: { description: string; cents: number }[] = []
@@ -343,6 +380,10 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
       paidWith: [...paidWith],
       openCents: linked.reduce((s, o) => s + o.openCents, 0),
       toShip: linked.some((o) => o.toShip),
+      refunded:
+        (visit ? (refundedByAppointment.get(visit.id) ?? 0) : 0) +
+        linked.reduce((sum, o) => sum + (refundedByOrder.get(o.id) ?? 0), 0),
+      cardPayments: [...card].map(([intentId, cents]) => ({ intentId, cents })),
       tip:
         (visit ? (tipByAppointment.get(visit.id) ?? 0) : 0) +
         linked.reduce((sum, o) => sum + (tipByOrder.get(o.id) ?? 0), 0),
@@ -536,6 +577,10 @@ interface Sale {
   toShip: boolean
   /** Tips taken with this sale, in cents. Beside the total, never in it. */
   tip: number
+  /** What has been refunded on this sale, in cents. */
+  refunded: number
+  /** The Stripe card payments behind it, for a manager's Refund button. */
+  cardPayments: { intentId: string; cents: number }[]
   awaitingCard: boolean
   ticket: { id: number; url: string | null } | null
 }
@@ -645,6 +690,18 @@ function SaleRow({
           <p className="mt-1.5 text-xs text-[var(--color-muted)]">
             Tip {formatMoney(s.tip)}, on top of the total
           </p>
+        )}
+
+        {s.refunded > 0 && (
+          <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-400">
+            Refunded {formatMoney(s.refunded)}
+          </p>
+        )}
+
+        {canDelete && s.cardPayments.length > 0 && (
+          <div className="mt-2">
+            <RefundSale payments={s.cardPayments} />
+          </div>
         )}
 
         {canDelete &&
