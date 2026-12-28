@@ -61,6 +61,7 @@ export default async function SellPage({
         timeZone={till.timeZone}
         toRecord={till.toRecord}
         recordId={recordId}
+        staff={till.staff}
       />
     </div>
   )

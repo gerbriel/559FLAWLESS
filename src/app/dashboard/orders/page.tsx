@@ -292,6 +292,21 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
   }
   const loadedAppointments = new Set(appointmentRows.map((a) => a.id))
 
+  // Tips (100) sit on their own book, beside the sale and not in its total.
+  // Front desk reads them; before 100 is run the read errors and none show.
+  const { data: tipRows } = await supabase
+    .from('tips')
+    .select('amount_cents, order_id, appointment_id')
+    .order('received_at', { ascending: false })
+    .limit(2000)
+  const tipByOrder = new Map<number, number>()
+  const tipByAppointment = new Map<string, number>()
+  for (const t of tipRows ?? []) {
+    if (t.order_id !== null) tipByOrder.set(t.order_id, (tipByOrder.get(t.order_id) ?? 0) + t.amount_cents)
+    else if (t.appointment_id)
+      tipByAppointment.set(t.appointment_id, (tipByAppointment.get(t.appointment_id) ?? 0) + t.amount_cents)
+  }
+
   const toSale = (visit: AppointmentRow | null, linked: OrderRow[]): Sale => {
     const services = [...(visit?.services ?? [])]
     const products: { name: string; qty: number }[] = []
@@ -328,6 +343,9 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
       paidWith: [...paidWith],
       openCents: linked.reduce((s, o) => s + o.openCents, 0),
       toShip: linked.some((o) => o.toShip),
+      tip:
+        (visit ? (tipByAppointment.get(visit.id) ?? 0) : 0) +
+        linked.reduce((sum, o) => sum + (tipByOrder.get(o.id) ?? 0), 0),
       awaitingCard:
         (visit !== null && awaitingCard.appointments.has(visit.id)) ||
         linked.some((o) => awaitingCard.orders.has(o.id)),
@@ -516,6 +534,8 @@ interface Sale {
   paidWith: string[]
   openCents: number
   toShip: boolean
+  /** Tips taken with this sale, in cents. Beside the total, never in it. */
+  tip: number
   awaitingCard: boolean
   ticket: { id: number; url: string | null } | null
 }
@@ -620,6 +640,12 @@ function SaleRow({
             </p>
           )
         })}
+
+        {s.tip > 0 && (
+          <p className="mt-1.5 text-xs text-[var(--color-muted)]">
+            Tip {formatMoney(s.tip)}, on top of the total
+          </p>
+        )}
 
         {canDelete &&
           s.orders

@@ -45,6 +45,7 @@ const ENTRIES: Record<string, RegistryEntry> = {
   'retail-sales': { group: 'money', load: () => import('./retail-sales').then((m) => m.retailSalesReport) },
   commissions: { group: 'money', load: () => import('./commissions').then((m) => m.commissionsReport) },
   'pair-deals': { group: 'money', load: () => import('./pair-deals').then((m) => m.pairDealsReport) },
+  tips: { group: 'money', load: () => import('./tips').then((m) => m.tipsReport) },
 
   // ── Operations ─────────────────────────────────────────────
   appointments: { group: 'operations', load: () => import('./appointments').then((m) => m.appointmentsReport) },

@@ -45,6 +45,7 @@ const REPORT_ICONS: Record<string, LucideIcon> = {
   expenses: Wallet,
   'retail-sales': ShoppingBag,
   commissions: Percent,
+  tips: CircleDollarSign,
   appointments: CalendarDays,
   'utilisation-retention': Gauge,
   inventory: Boxes,

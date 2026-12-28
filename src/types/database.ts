@@ -1633,10 +1633,31 @@ export type TillTicket = {
   multibuy_promotion_id: number | null
   multibuy_promotion_name: string | null
   multibuy_discount_cents: number
+  /** The part of amount_cents that is a tip (100); written to tips when paid. */
+  tip_cents: number
+  tip_provider_id: string | null
   created_by: string | null
   created_at: string
   expires_at: string
   paid_at: string | null
+  note: string | null
+}
+
+/** A tip taken at the till (100). Not revenue: apart from orders and payments. Service role writes. */
+export type Tip = {
+  id: number
+  amount_cents: number
+  /** Who earned it. */
+  provider_id: string | null
+  client_id: string | null
+  guest_name: string | null
+  appointment_id: string | null
+  order_id: number | null
+  till_ticket_id: number | null
+  method: string
+  stripe_payment_intent_id: string | null
+  taken_by: string | null
+  received_at: string
   note: string | null
 }
 
@@ -2401,6 +2422,18 @@ export type Database = {
           Rel<'till_tickets_appointment_id_fkey', ['appointment_id'], 'appointments', ['id']>,
           ToProfile<'till_tickets', 'client_id'>,
           ToProfile<'till_tickets', 'created_by'>,
+          ToProfile<'till_tickets', 'tip_provider_id'>,
+        ]
+      >
+      tips: TableDef<
+        Tip,
+        [
+          ToProfile<'tips', 'provider_id'>,
+          ToProfile<'tips', 'client_id'>,
+          ToProfile<'tips', 'taken_by'>,
+          Rel<'tips_appointment_id_fkey', ['appointment_id'], 'appointments', ['id']>,
+          Rel<'tips_order_id_fkey', ['order_id'], 'orders', ['id']>,
+          Rel<'tips_till_ticket_id_fkey', ['till_ticket_id'], 'till_tickets', ['id']>,
         ]
       >
       stripe_unmatched_payments: TableDef<

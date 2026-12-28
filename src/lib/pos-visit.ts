@@ -60,7 +60,7 @@ export type PosVisitOutcome =
   | { ok: false; status: number; error: string; message: string }
 
 /** Whose book a till visit lands in: the bookable provider, the owner in the room. */
-async function tillProviderId(admin: Admin): Promise<string | null> {
+export async function tillProviderId(admin: Admin): Promise<string | null> {
   const { data: providers } = await admin
     .from('profiles')
     .select('id')

@@ -129,6 +129,9 @@ interface TillDraft {
   notes: string
   discount: string
   mode: string
+  /** The tip as typed, in dollars, and who it is for (absent on older drafts). */
+  tip?: string
+  tipFor?: string
 }
 const DRAFT_TTL_MS = 12 * 60 * 60 * 1000
 
@@ -226,6 +229,8 @@ interface Receipt {
   discount_cents?: number
   /** Whether anything came off the shelf, so the receipt can say stock moved. */
   shelf?: boolean
+  /** A tip on top: in the total, apart from the sale. */
+  tip_cents?: number
 }
 
 /**
@@ -278,6 +283,7 @@ function Till({
   canDiscount = false,
   toRecord = [],
   recordId = null,
+  staff = [],
   timeZone = STUDIO_TZ,
   fixedClient,
   restoreDraft = false,
@@ -302,6 +308,8 @@ function Till({
   toRecord?: CardPaymentToRecord[]
   /** A card payment to start recording straight away (the link from Orders). */
   recordId?: number | null
+  /** Who a tip can be for. Empty or one person: the picker is not shown. */
+  staff?: { id: string; name: string }[]
   /** The studio's zone, for the times on the payments to record. */
   timeZone?: string
   /**
@@ -370,6 +378,8 @@ function Till({
       customDesc: string
       customTaxable: boolean
       discount: string
+      tip: string
+      tipFor: string
       customerId: string
       walkIn: string
       notes: string
@@ -654,6 +664,10 @@ function Till({
   )
   // The manager's discount, in dollars as typed. Parsed at use, capped server-side.
   const [discount, setDiscount] = useState(draft?.discount ?? '')
+  // A tip on top, in dollars as typed, and the staff member it is for
+  // ('' leaves it to the server: the studio's provider).
+  const [tip, setTip] = useState(draft?.tip ?? '')
+  const [tipFor, setTipFor] = useState(draft?.tipFor ?? '')
 
   // Keep the unfinished sale through a refresh. An empty counter removes the
   // draft, which is also what happens after a sale is taken.
@@ -667,6 +681,7 @@ function Till({
       !walkIn &&
       !notes &&
       !discount &&
+      !tip &&
       (fixedClient ? true : !customerId)
     writeDraft(
       draftKey,
@@ -685,9 +700,11 @@ function Till({
             notes,
             discount,
             mode,
+            tip,
+            tipFor,
           }
     )
-  }, [restoreDraft, draftKey, fixedClient, lines, serviceLines, customDesc, customAmount, customTaxable, customerId, walkIn, method, notes, discount, mode])
+  }, [restoreDraft, draftKey, fixedClient, lines, serviceLines, customDesc, customAmount, customTaxable, customerId, walkIn, method, notes, discount, mode, tip, tipFor])
   const [packageId, setPackageId] = useState<number | null>(null)
 
   // The keypad answers the physical keyboard too — but never while someone is
@@ -869,9 +886,14 @@ function Till({
   const taxedCustom = customTaxable ? customExtra : 0
   const untaxed = sellingPackage || (lines.length === 0 && taxedCustom === 0)
   const tax = untaxed ? 0 : Math.round((productsDue - productDiscount + taxedCustom) * taxRate)
+  // The tip rides on top of everything: never taxed, never discounted, and
+  // not part of a package sale.
+  const tipCents = sellingPackage
+    ? 0
+    : Math.max(0, Math.round((Number(tip.replace(/[$,\s]/g, '')) || 0) * 100))
   const total = sellingPackage
     ? subtotal
-    : servicesDue - serviceDiscount + productsDue - productDiscount + customExtra + tax + towardBalance
+    : servicesDue - serviceDiscount + productsDue - productDiscount + customExtra + tax + towardBalance + tipCents
 
   // On a phone the sale panel sits under the whole catalogue, so the total and
   // the way to pay would be a long scroll away. A bar pinned to the bottom of
@@ -914,6 +936,8 @@ function Till({
       paymentMethod: payBy,
       notes: notes.trim() || null,
       discountCents: manualDiscount,
+      tipCents,
+      tipProviderId: tipCents > 0 && tipFor ? tipFor : null,
       unmatchedPaymentId: recording?.id ?? null,
     }
   }
@@ -970,6 +994,12 @@ function Till({
     }
   }
 
+  /** The card was charged more than the sale: the rest was a tip. */
+  function addDifferenceAsTip() {
+    if (!recording || shortBy <= 0) return
+    setTip(((tipCents + shortBy) / 100).toFixed(2))
+  }
+
   function startRecording(row: CardPaymentToRecord) {
     setRecording(row)
     setPackageId(null)
@@ -985,6 +1015,7 @@ function Till({
     // Sales tax starts ticked on a typed-in amount; staff untick it for a service.
     setCustomTaxable(true)
     setDiscount('')
+    setTip('')
   }
 
   /**
@@ -1334,6 +1365,7 @@ function Till({
         products: orderLines,
         discount_cents: (visit?.discount_cents ?? 0) + (data.discount_cents ?? 0) - orderMembership,
         shelf: lines.length > 0,
+        tip_cents: data.tip_cents ?? 0,
       }
       if (data.awaiting && data.ticket) {
         // The sale is written; the money is not. Wait for Stripe.
@@ -1348,6 +1380,8 @@ function Till({
             customDesc,
             customTaxable,
             discount,
+            tip,
+            tipFor,
             customerId,
             walkIn,
             notes,
@@ -1400,6 +1434,8 @@ function Till({
           setCustomDesc(a.customDesc)
           setCustomTaxable(a.customTaxable)
           setDiscount(a.discount)
+          setTip(a.tip ?? '')
+          setTipFor(a.tipFor ?? '')
           setCustomerId(a.customerId)
           setWalkIn(a.walkIn)
           setNotes(a.notes)
@@ -1496,6 +1532,12 @@ function Till({
             <div className="flex justify-between">
               <dt className="text-[var(--color-muted)]">Sessions</dt>
               <dd className="tabular-nums">{receipt.prepaid.sessions}</dd>
+            </div>
+          )}
+          {(receipt.tip_cents ?? 0) > 0 && (
+            <div className="flex justify-between">
+              <dt className="text-[var(--color-muted)]">Tip</dt>
+              <dd className="tabular-nums">{formatMoney(receipt.tip_cents ?? 0)}</dd>
             </div>
           )}
           <div className="flex justify-between border-t border-[var(--color-border)] pt-2 text-base">
@@ -2280,6 +2322,12 @@ function Till({
                 )}
               </dd>
             </div>
+            {tipCents > 0 && (
+              <div className="flex justify-between">
+                <dt className="text-[var(--color-muted)]">Tip</dt>
+                <dd className="tabular-nums">{formatMoney(tipCents)}</dd>
+              </div>
+            )}
             <div className="flex justify-between pt-1 text-base">
               <dt>Total</dt>
               <dd className="tabular-nums">{formatMoney(recording && quoted?.total != null ? quoted.total : total)}</dd>
@@ -2316,15 +2364,22 @@ function Till({
           </dl>
 
           {recording && (quoted?.total != null || !hasLines) && shortBy > 0 && (
-            customCents === 0 || !customTaxable ? (
-              <Button variant="subtle" size="sm" className="mt-3 w-full" onClick={addDifference}>
-                Add the difference as a custom amount
-              </Button>
-            ) : (
-              <p className="mt-3 text-xs text-[var(--color-muted)]">
-                Raise the custom amount by {formatMoney(shortBy)} to match the card.
-              </p>
-            )
+            <div className="mt-3 space-y-2">
+              {hasLines && (
+                <Button size="sm" className="w-full" onClick={addDifferenceAsTip}>
+                  The extra {formatMoney(shortBy)} was a tip
+                </Button>
+              )}
+              {customCents === 0 || !customTaxable ? (
+                <Button variant="subtle" size="sm" className="w-full" onClick={addDifference}>
+                  Add the difference as a custom amount
+                </Button>
+              ) : (
+                <p className="text-xs text-[var(--color-muted)]">
+                  Raise the custom amount by {formatMoney(shortBy)} to match the card.
+                </p>
+              )}
+            </div>
           )}
           {recording && quoted && quoted.total !== null && shortBy < 0 && (
             <p className="mt-3 text-xs leading-relaxed text-amber-700 dark:text-amber-400">
@@ -2353,6 +2408,38 @@ function Till({
                 onChange={(e) => setDiscount(e.target.value)}
               />
             </Field>
+          )}
+
+          {/* A tip on top of the sale. Its own book: never taxed, never
+              discounted, and not counted as a sale. */}
+          {!sellingPackage && (
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+              <Field
+                label="Tip ($)"
+                htmlFor="pos_tip"
+                hint="Added to what is taken. Not taxed, and kept apart from sales."
+              >
+                <Input
+                  id="pos_tip"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={tip}
+                  onChange={(e) => setTip(e.target.value)}
+                />
+              </Field>
+              {tipCents > 0 && staff.length > 1 && (
+                <Field label="Tip for" htmlFor="pos_tip_for">
+                  <Select id="pos_tip_for" value={tipFor} onChange={(e) => setTipFor(e.target.value)}>
+                    <option value="">The provider</option>
+                    {staff.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+            </div>
           )}
         </div>
 

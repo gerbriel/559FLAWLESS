@@ -20,6 +20,8 @@ export interface TillData {
   packages: SellablePackage[]
   services: SellableService[]
   toRecord: CardPaymentToRecord[]
+  /** Current staff, for who a tip is for. */
+  staff: { id: string; name: string }[]
   timeZone: string
 }
 
@@ -37,6 +39,7 @@ export async function loadTillData(supabase: SupabaseClient<Database>): Promise<
     { data: services },
     { data: toRecord },
     timeZone,
+    { data: staffRows },
   ] = await Promise.all([
     supabase
       .from('products')
@@ -91,6 +94,13 @@ export async function loadTillData(supabase: SupabaseClient<Database>): Promise<
       .limit(50),
     // The studio's zone (the first location's), for the times shown.
     studioTimeZone(supabase),
+    // Who a tip can be for (100).
+    supabase
+      .from('profiles')
+      .select('id, first_name, last_name, email')
+      .neq('role', 'client')
+      .is('suspended_at', null)
+      .order('first_name'),
   ])
 
   const parsedRate = Number(rateSetting?.text_value)
@@ -143,6 +153,10 @@ export async function loadTillData(supabase: SupabaseClient<Database>): Promise<
           })
           .sort((a, b) => a.catOrder - b.catOrder)
           .map((x) => x.row),
+    staff: (staffRows ?? []).map((m) => ({
+      id: m.id,
+      name: `${m.first_name ?? ''} ${m.last_name ?? ''}`.trim() || (m.email ?? 'Staff'),
+    })),
     toRecord: (toRecord ?? []).map(
       (u): CardPaymentToRecord => ({
         id: u.id,

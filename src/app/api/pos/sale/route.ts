@@ -7,7 +7,7 @@ import { multibuyDiscountCents, multibuyPromo, type PromotionRule } from '@/lib/
 import { isFrontDesk, isManager, type UserRole } from '@/types/database'
 import { currentMembershipPerks } from '@/lib/memberships'
 import { bestProductPerk, type PerkUnit } from '@/lib/member-product-perks'
-import { quotePosVisit, recordPosVisit, type PosPaymentMethod, type PosVisit } from '@/lib/pos-visit'
+import { quotePosVisit, recordPosVisit, tillProviderId, type PosPaymentMethod, type PosVisit } from '@/lib/pos-visit'
 import type Stripe from 'stripe'
 import { queueNotificationEmails } from '@/lib/notification-email'
 import { getStripe, siteUrl, stripeConfigured } from '@/lib/stripe'
@@ -92,6 +92,15 @@ const SaleSchema = z
      * till's Record sale button checks against the charge before it lets go.
      */
     quoteOnly: z.boolean().default(false),
+    /**
+     * A tip on top of the sale (100). The desk's own figure, like the custom
+     * amount. Never taxed, never discounted, never part of the order or the
+     * visit: it goes on the tips book for whoever earned it, and is counted
+     * in what is taken (and in what a recorded card payment must equal).
+     */
+    tipCents: z.number().int().min(0).max(200_000).default(0),
+    /** Who earned the tip. A staff member; the studio's provider when not named. */
+    tipProviderId: z.string().uuid().nullish(),
   })
   .refine((v) => v.clientId || v.guestName, {
     message: 'Name the customer, even if only as a walk-in.',
@@ -227,7 +236,69 @@ export async function POST(request: NextRequest) {
     notes,
   } = parsed.data
   const admin = createAdminClient()
-  const { unmatchedPaymentId, quoteOnly } = parsed.data
+  const { unmatchedPaymentId, quoteOnly, tipCents } = parsed.data
+
+  // Who the tip is for (100), settled before anything is written. A named
+  // person must be current staff; otherwise the provider whose book till
+  // visits land in, and failing that whoever is ringing it up.
+  let tipProviderId: string | null = null
+  if (tipCents > 0 && !quoteOnly) {
+    // The tips book has to exist before a tip is taken: found out now, not
+    // after the visit is written or the card is charged.
+    const { error: tipsBookError } = await admin.from('tips').select('id').limit(1)
+    if (tipsBookError) {
+      void logError('pos/sale', tipsBookError.message, { step: 'tips_book' })
+      return NextResponse.json(
+        {
+          error: 'tips_not_ready',
+          message: 'Tips are not switched on yet (migration 100 has not been run). Clear the tip to take this sale.',
+        },
+        { status: 409 }
+      )
+    }
+    if (parsed.data.tipProviderId) {
+      const { data: earner } = await admin
+        .from('profiles')
+        .select('id, role, suspended_at')
+        .eq('id', parsed.data.tipProviderId)
+        .maybeSingle()
+      if (!earner || earner.role === 'client' || earner.suspended_at) {
+        return NextResponse.json(
+          { error: 'invalid_request', message: 'Pick a current staff member for the tip.' },
+          { status: 400 }
+        )
+      }
+      tipProviderId = earner.id
+    } else {
+      tipProviderId = (await tillProviderId(admin)) ?? user.id
+    }
+  }
+
+  /**
+   * Write the tip for a sale taken at the counter. Through Stripe the ticket
+   * carries it instead and settle_till_ticket writes it once paid. Best
+   * effort, like the ledger row: the sale stands, and the desk is told.
+   */
+  async function recordTip(orderId: number | null, visitId: string | null): Promise<boolean> {
+    if (tipCents <= 0) return true
+    const { error } = await admin.from('tips').insert({
+      amount_cents: tipCents,
+      provider_id: tipProviderId,
+      client_id: clientId ?? null,
+      guest_name: clientId ? null : (guestName ?? 'Walk-in'),
+      appointment_id: visitId,
+      order_id: orderId,
+      method: ledgerMethod,
+      taken_by: user!.id,
+      note: notes ?? null,
+    })
+    if (error) {
+      void logError('pos/sale', error.message, { step: 'record_tip', order_id: orderId })
+      return false
+    }
+    return true
+  }
+  const TIP_NOT_SAVED = 'The sale is recorded but the tip did not save. Note it by hand.'
 
   // The card payment this sale is being recorded for (094): Stripe's word
   // that the money moved, parked by the webhook or Check Stripe.
@@ -370,14 +441,20 @@ export async function POST(request: NextRequest) {
         { status: 500 }
       )
     }
+    const tipSaved = await recordTip(null, applied[0]?.appointmentId ?? null)
     return NextResponse.json(
       {
         ok: true,
         order: null,
         applied,
         applied_cents: appliedCents,
-        total_cents: appliedCents,
-        ...(failed ? { warning: 'Part of that payment did not record. Check the visit under Orders.' } : {}),
+        tip_cents: tipCents,
+        total_cents: appliedCents + tipCents,
+        ...(failed
+          ? { warning: 'Part of that payment did not record. Check the visit under Orders.' }
+          : !tipSaved
+            ? { warning: TIP_NOT_SAVED }
+            : {}),
       },
       { status: 201 }
     )
@@ -547,7 +624,9 @@ export async function POST(request: NextRequest) {
   }
 
   if (throughStripe || quoteOnly) {
-    const quoted = await quoteSale()
+    // What is taken: the sale, and the tip on top of it.
+    const quotedSale = await quoteSale()
+    const quoted = quotedSale === null ? null : quotedSale + tipCents
     if (quoteOnly) {
       if (quoted === null) {
         return NextResponse.json(
@@ -555,7 +634,7 @@ export async function POST(request: NextRequest) {
           { status: 409 }
         )
       }
-      return NextResponse.json({ ok: true, quote: { total_cents: quoted } })
+      return NextResponse.json({ ok: true, quote: { total_cents: quoted, tip_cents: tipCents } })
     }
     // ── A card minimum, checked before anything is written ───────
     // Stripe will not charge under 50 cents. Under the floor and above zero
@@ -702,6 +781,9 @@ export async function POST(request: NextRequest) {
         multibuy_promotion_id: deal?.promotionId ?? null,
         multibuy_promotion_name: deal?.name ?? null,
         multibuy_discount_cents: deal?.cents ?? 0,
+        // Written to tips by settle_till_ticket, once paid (100). Named only
+        // when there is one, so a sale without a tip writes what it always did.
+        ...(tipCents > 0 ? { tip_cents: tipCents, tip_provider_id: tipProviderId } : {}),
       })
       .select('id, method, amount_cents, expires_at')
       .single()
@@ -965,8 +1047,10 @@ export async function POST(request: NextRequest) {
   }
 
   // ── Services and nothing else: no order, the payment goes on the visit ──
-  if (visit && lines.length === 0 && customCents <= 0 && throughStripe && visitCents > 0) {
-    const opened = await openTicket(null, visitCents)
+  // A visit that owes nothing (an included session) with a tip on it still
+  // has a card to charge: the ticket is the tip alone.
+  if (visit && lines.length === 0 && customCents <= 0 && throughStripe && visitCents + tipCents > 0) {
+    const opened = await openTicket(null, visitCents + tipCents)
     if (!opened.ok) return opened.response
     const settled = await settleNow(opened.ticket, null)
     if (!settled.ok) return settled.response
@@ -986,7 +1070,8 @@ export async function POST(request: NextRequest) {
         membership_name: null,
         applied: [],
         applied_cents: 0,
-        total_cents: visitCents,
+        tip_cents: tipCents,
+        total_cents: visitCents + tipCents,
       },
       { status: 201 }
     )
@@ -996,6 +1081,7 @@ export async function POST(request: NextRequest) {
     // written (a session spent meanwhile): there is nothing to tie it to.
     if (charged) return await wroteNothingToCharge()
     const failed = await settleBalances()
+    const tipSaved = await recordTip(null, visit.appointmentId)
     return NextResponse.json(
       {
         ok: true,
@@ -1008,7 +1094,8 @@ export async function POST(request: NextRequest) {
         membership_name: null,
         applied,
         applied_cents: appliedCents,
-        total_cents: visitCents + appliedCents,
+        tip_cents: tipCents,
+        total_cents: visitCents + appliedCents + tipCents,
         ...(failed
           ? {
               warning:
@@ -1016,7 +1103,9 @@ export async function POST(request: NextRequest) {
                   ? 'The visit is recorded but its payment did not save. Take payment on the visit under Orders.'
                   : 'The balance payment did not record. Take it on the visit instead.',
             }
-          : {}),
+          : !tipSaved
+            ? { warning: TIP_NOT_SAVED }
+            : {}),
       },
       { status: 201 }
     )
@@ -1262,7 +1351,7 @@ export async function POST(request: NextRequest) {
   let matchedPaymentId: number | null = null
   let candidates: Candidate[] = []
   if (throughStripe) {
-    const cents = paid.total_cents + visitCents
+    const cents = paid.total_cents + visitCents + tipCents
     if (cents > 0) {
       const opened = await openTicket(
         paid.id,
@@ -1293,6 +1382,9 @@ export async function POST(request: NextRequest) {
 
   const failed =
     !throughStripe && (applied.length > 0 || visitCents > 0) ? await settleBalances() : null
+  const tipSaved = throughStripe
+    ? true
+    : await recordTip(paid.id, visit?.appointmentId ?? appointmentId ?? applied[0]?.appointmentId ?? null)
 
   return NextResponse.json(
     {
@@ -1319,7 +1411,8 @@ export async function POST(request: NextRequest) {
       membership_name: source === 'membership' ? memberPerks!.planName : null,
       applied,
       applied_cents: appliedCents,
-      total_cents: paid.total_cents + appliedCents + visitCents,
+      tip_cents: tipCents,
+      total_cents: paid.total_cents + appliedCents + visitCents + tipCents,
       ...(failed
         ? {
             warning:
@@ -1327,7 +1420,9 @@ export async function POST(request: NextRequest) {
                 ? 'The visit is recorded but its payment did not save. Take payment on the visit under Orders.'
                 : 'The balance payment did not record. Take it on the visit instead.',
           }
-        : {}),
+        : !tipSaved
+          ? { warning: TIP_NOT_SAVED }
+          : {}),
     },
     { status: 201 }
   )

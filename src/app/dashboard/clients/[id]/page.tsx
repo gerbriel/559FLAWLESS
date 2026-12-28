@@ -536,6 +536,7 @@ export default async function ClientDetailPage({ params, searchParams }: Props) 
               services={till.services}
               canDiscount={isManager(role)}
               timeZone={till.timeZone}
+              staff={till.staff}
               fixedClient={{
                 id: client.id,
                 name: `${client.first_name ?? ''} ${client.last_name ?? ''}`.trim() || (client.email ?? 'Client'),
