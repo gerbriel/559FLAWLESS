@@ -26,6 +26,7 @@ import {
 import { AwaitingSaleActions } from '@/components/shared/AwaitingSaleActions'
 import { RefundSale } from '@/components/shared/RefundSale'
 import { ExpandAllSales } from './ExpandAllSales'
+import { RecordSalePayment, type SaleDue } from '@/components/shared/RecordSalePayment'
 import { DeleteCancelledOrder } from '@/components/shared/DeleteCancelledOrder'
 export const dynamic = 'force-dynamic'
 
@@ -381,6 +382,16 @@ export default async function DashboardOrdersPage({ searchParams }: Props) {
       paidWith: [...paidWith],
       openCents: linked.reduce((s, o) => s + o.openCents, 0),
       toShip: linked.some((o) => o.toShip),
+      // What each part still owes, for recording a payment from the row. An
+      // order still waiting on its own checkout is not taken by hand.
+      dues: [
+        ...(visit && visit.balance > 0
+          ? [{ kind: 'visit' as const, appointmentId: visit.id, cents: visit.balance, totalCents: visit.total_cents, takenCents: visit.taken }]
+          : []),
+        ...linked
+          .filter((o) => o.balance > 0 && o.status !== 'pending_payment')
+          .map((o) => ({ kind: 'order' as const, orderId: o.id, cents: o.balance })),
+      ],
       refunded:
         (visit ? (refundedByAppointment.get(visit.id) ?? 0) : 0) +
         linked.reduce((sum, o) => sum + (refundedByOrder.get(o.id) ?? 0), 0),
@@ -585,6 +596,8 @@ interface Sale {
   tip: number
   /** What has been refunded on this sale, in cents. */
   refunded: number
+  /** What each part still owes, for the Record payment form. */
+  dues: SaleDue[]
   /** The Stripe card payments behind it, for a manager's Refund button. */
   cardPayments: { intentId: string; cents: number }[]
   awaitingCard: boolean
@@ -796,7 +809,9 @@ function SaleRow({
             <p className="mt-2 text-xs text-[var(--color-muted)]">Paid by {s.paidWith.join(', ')}</p>
           )}
 
-          <div className="mt-4 flex flex-wrap items-center gap-2">
+          <div className="mt-4 flex flex-wrap items-start gap-2">
+            {/* A card payment already on its way would land on top of this. */}
+            {s.dues.length > 0 && !s.awaitingCard && <RecordSalePayment dues={s.dues} />}
             {s.appointmentId && (
               <ButtonLink href={`/dashboard/appointments/${s.appointmentId}`} variant="subtle" size="sm">
                 Open the visit
